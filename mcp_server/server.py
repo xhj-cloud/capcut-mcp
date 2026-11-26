@@ -19,6 +19,7 @@ from mcp.server.fastmcp.utilities.types import Image
 
 from backend.config import config
 from backend.services.ai_analyzer import AIAnalyzer
+from backend.services.frame_pipeline import analyze_frames
 from backend.services.report_generator import ReportGenerator
 from backend.services.video_editor import VideoEditor
 from backend.services.video_processor import VideoProcessor
@@ -33,7 +34,8 @@ mcp = FastMCP(
         "video_analyze 逐帧 AI 分析（已有缓存时直接返回缓存，force=true 才重跑）→ "
         "video_suggest_highlights 让 AI 推荐精彩片段 → video_cut 导出片段 → "
         "video_clip_preview 抽帧目检成片。"
-        "注意: video_analyze 的耗时与帧数成正比（本地 VLM 逐帧推理），"
+        "注意: video_analyze 的耗时与帧数成正比（本地 VLM 逐帧推理，"
+        "并发数 analysis.max_concurrency，中断后自动从检查点续跑），"
         "长视频建议先用较小的 max_frames 做快速分析。"
     ),
 )
@@ -117,6 +119,8 @@ async def video_analyze(
 
     返回: 视频元数据、成功/失败帧数、综合摘要、报告文件路径、逐帧描述（截断到 200 字/条）。
     失败处理: LM Studio 不可达时快速报错；个别帧失败不中断，计入 failed 并在描述中标记。
+    中断续跑: 逐帧分析并发执行（analysis.max_concurrency）且逐帧写检查点，
+    中途超时/崩溃后再次调用自动从第一个未完成帧续跑，不从头重来。
     """
     path = library.resolve_video(video)
     json_path, md_path = library.analysis_paths(path)
@@ -161,32 +165,25 @@ async def video_analyze(
     if total_frames == 0:
         raise RuntimeError(f"未能从视频中提取到任何帧: {path}")
 
-    if custom_prompt:
-        prompt = custom_prompt
-    else:
-        prompt = (
-            "请详细描述这张视频截图的内容。时间戳: {m}分{s}秒。"
+    def _prompt_for(minutes: int, seconds: int) -> str:
+        if custom_prompt:
+            return custom_prompt
+        return (
+            f"请详细描述这张视频截图的内容。时间戳: {minutes}分{seconds}秒。"
             "请描述：画面中的场景、人物/物体、动作、光线、色调、构图，"
             "以及任何值得注意的细节。用中文回答。"
         )
 
-    frame_descriptions = []
-    for i, frame_path in enumerate(frame_paths):
-        timestamp = i * interval
-        minutes, seconds = int(timestamp // 60), int(timestamp % 60)
-        try:
-            description = await analyzer.analyze_frame(frame_path, prompt.format(m=minutes, s=seconds))
-            status_desc = description
-        except Exception as e:
-            status_desc = f"[分析失败] {e}"
-        frame_descriptions.append({
-            "frame_index": i,
-            "timestamp_seconds": timestamp,
-            "timestamp_display": f"{minutes}:{seconds:02d}",
-            "frame_path": str(frame_path.name),
-            "description": status_desc,
-        })
-        await asyncio.sleep(0.5)  # 限速，避免打满本地 LLM
+    # 并发逐帧分析 + checkpoint（中断后再次调用自动从第一个未完成帧续跑）
+    frame_descriptions = await analyze_frames(
+        analyzer,
+        frame_paths,
+        frame_interval=interval,
+        prompt_for=_prompt_for,
+        max_concurrency=config.analysis.max_concurrency,
+        checkpoint_path=path.parent / f"{path.stem}_analysis.ckpt.json",
+        prompt_key=f"custom|{custom_prompt}" if custom_prompt else "default",
+    )
 
     ok = [f for f in frame_descriptions if not f["description"].startswith("[分析失败]")]
 
@@ -212,6 +209,8 @@ async def video_analyze(
         summary=summary,
         config={"frame_interval": interval, "model": analyzer.model_name},
     )
+    # 报告落盘成功 → 检查点使命完成
+    (path.parent / f"{path.stem}_analysis.ckpt.json").unlink(missing_ok=True)
 
     return {
         "video_id": path.stem,

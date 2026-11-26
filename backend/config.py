@@ -29,6 +29,7 @@ class AnalysisConfig:
     max_frames: int = 600
     batch_size: int = 1
     resize_frame_to: int = 1024
+    max_concurrency: int = 2  # 逐帧分析最大并发 VLM 请求数（1=串行）
 
 
 @dataclass
@@ -84,6 +85,7 @@ def load_config() -> AppConfig:
             config.analysis.max_frames = int(a.get("max_frames", config.analysis.max_frames))
             config.analysis.batch_size = int(a.get("batch_size", config.analysis.batch_size))
             config.analysis.resize_frame_to = int(a.get("resize_frame_to", config.analysis.resize_frame_to))
+            config.analysis.max_concurrency = int(a.get("max_concurrency", config.analysis.max_concurrency))
 
         if "paths" in data:
             p = data["paths"]

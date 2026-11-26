@@ -15,6 +15,7 @@ from backend.config import config, ROOT_DIR
 from backend.services.video_processor import VideoProcessor
 from backend.services.ai_analyzer import AIAnalyzer
 from backend.services.report_generator import ReportGenerator
+from backend.services.frame_pipeline import analyze_frames
 
 router = APIRouter()
 
@@ -106,54 +107,29 @@ async def run_analysis(video_path: Path, req: AnalysisRequest, output_dir: Path)
             timeout=config.lm_studio.timeout,
         )
 
-        frame_descriptions = []
-        for i, frame_path in enumerate(frame_paths):
-            timestamp = i * frame_interval
-            minutes = int(timestamp // 60)
-            seconds = int(timestamp % 60)
-            # 进度先于 try 赋值，确保第一帧失败时 except 分支不会 NameError
-            progress = 10 + (i + 1) / total_frames * 60  # 10% ~ 70%
-
-            # 构建提示词
+        def _prompt_for(minutes: int, seconds: int) -> str:
             if req.custom_prompt:
-                prompt = req.custom_prompt
-            else:
-                prompt = (
-                    f"请详细描述这张视频截图的内容。时间戳: {minutes}分{seconds}秒。"
-                    f"请描述：画面中的场景、人物/物体、动作、光线、色调、构图，"
-                    f"以及任何值得注意的细节。用中文回答。"
-                )
+                return req.custom_prompt
+            return (
+                f"请详细描述这张视频截图的内容。时间戳: {minutes}分{seconds}秒。"
+                f"请描述：画面中的场景、人物/物体、动作、光线、色调、构图，"
+                f"以及任何值得注意的细节。用中文回答。"
+            )
 
-            try:
-                description = await analyzer.analyze_frame(frame_path, prompt)
-                frame_descriptions.append({
-                    "frame_index": i,
-                    "timestamp_seconds": i * frame_interval,
-                    "timestamp_display": f"{minutes}:{seconds:02d}",
-                    "frame_path": str(frame_path.name),
-                    "description": description,
-                })
-
-                update_status(
-                    "analyzing", progress,
-                    f"正在分析第 {i+1}/{total_frames} 帧 ({minutes}:{seconds:02d})",
-                )
-
-                # 避免请求过快
-                await asyncio.sleep(0.5)
-
-            except Exception as e:
-                frame_descriptions.append({
-                    "frame_index": i,
-                    "timestamp_seconds": i * frame_interval,
-                    "timestamp_display": f"{minutes}:{seconds:02d}",
-                    "frame_path": str(frame_path.name),
-                    "description": f"[分析失败] {str(e)}",
-                })
-                update_status(
-                    "analyzing", progress,
-                    f"第 {i+1} 帧分析失败: {e}",
-                )
+        # 并发逐帧分析 + checkpoint（中断后重启分析自动从第一个未完成帧续跑）
+        frame_descriptions = await analyze_frames(
+            analyzer,
+            frame_paths,
+            frame_interval=frame_interval,
+            prompt_for=_prompt_for,
+            max_concurrency=config.analysis.max_concurrency,
+            checkpoint_path=output_dir / f"{req.video_id}_analysis.ckpt.json",
+            prompt_key=f"custom|{req.custom_prompt}" if req.custom_prompt else "default",
+            on_progress=lambda done, _total, _msg: update_status(
+                "analyzing", 10 + done / total_frames * 60,
+                f"正在分析第 {done}/{total_frames} 帧",
+            ),
+        )
 
         # Step 3: 生成综合报告
         update_status("summarizing", 75, "正在生成综合摘要...")
@@ -183,6 +159,9 @@ async def run_analysis(video_path: Path, req: AnalysisRequest, output_dir: Path)
                 "model": analyzer.model_name,
             },
         )
+
+        # 报告落盘成功 → 检查点使命完成
+        (output_dir / f"{req.video_id}_analysis.ckpt.json").unlink(missing_ok=True)
 
         update_status("completed", 100, "分析完成", {
             "total_frames": total_frames,
@@ -297,7 +276,11 @@ async def delete_analysis_results(video_id: str):
     base = resolve_report_dir(video_id)
 
     deleted = []
-    for pattern in [f"{video_id}_analysis.md", f"{video_id}_analysis.json"]:
+    for pattern in [
+        f"{video_id}_analysis.md",
+        f"{video_id}_analysis.json",
+        f"{video_id}_analysis.ckpt.json",
+    ]:
         for p in base.rglob(pattern):
             if p.is_file():
                 p.unlink()

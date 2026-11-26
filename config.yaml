@@ -8,7 +8,7 @@ server:
 lm_studio:
   base_url: "http://localhost:1234/v1"   # LM Studio 默认 API 地址
   api_key: "lm-studio"                    # LM Studio 不需要真实 key
-  model: "gemma-4-e4b-it"                # LM Studio 中加载的模型名称
+  model: "auto"                         # auto=自动使用 LM Studio 当前加载的模型；也可写精确模型名
   timeout: 120                            # 单次请求超时(秒)
 
 analysis:
@@ -16,6 +16,7 @@ analysis:
   max_frames: 600          # 单次分析最大帧数(安全限制，约10分钟视频)
   batch_size: 1            # 每次发多少帧给 AI(1=逐帧分析)
   resize_frame_to: 1024    # 帧图片最大边长(像素)，减少传输量
+  max_concurrency: 2       # 逐帧分析最大并发 VLM 请求数(1=串行；本地 LLM 一般可扛 2~4)
 
 paths:
   upload_dir: "./data/uploads"  # 视频上传目录

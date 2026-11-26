@@ -28,18 +28,23 @@ class AIAnalyzer:
             api_key=api_key,
             timeout=float(timeout),
         )
+        self._model_cache: Optional[str] = None
 
     async def _get_available_model(self) -> str:
-        """获取可用模型名称"""
+        """获取可用模型名称（auto 模式解析一次后缓存，逐帧分析不必每帧查一次 /models）"""
         if self.model_name != "auto":
             return self.model_name
+        if self._model_cache is not None:
+            return self._model_cache
         try:
             models = await self.client.models.list()
             if models.data:
-                return models.data[0].id
+                self._model_cache = models.data[0].id
+                return self._model_cache
         except Exception:
             pass
-        return "local-model"  # fallback
+        self._model_cache = "local-model"  # fallback
+        return self._model_cache
 
     @staticmethod
     def _encode_image(image_path: Path) -> str:

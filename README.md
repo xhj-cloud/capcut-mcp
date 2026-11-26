@@ -1,5 +1,7 @@
 # capcut-mcp 🎬
 
+![CI](https://github.com/xhj-cloud/capcut-mcp/actions/workflows/ci.yml/badge.svg)
+
 本地视频 **AI 分析 + 智能高光剪辑** 的 MCP 服务器：AI agent 逐帧"看懂"视频、挑出精彩片段，**直接生成剪映 Pro / Final Cut Pro 工程文件**——不渲染最终视频，成片永远由你在 NLE 里定稿。
 
 > **English summary** — `capcut-mcp` is a local-first MCP server that turns an AI agent into a video editor:
@@ -11,7 +13,8 @@
 > Notable points:
 > - First public read/write of the **encrypted macOS JianYing Pro** draft format — no key extraction: the app's own `libvideoeditor.dylib` does the AES-GCM work via `dlopen` (see [below](#剪映草稿加密实测-app-1080-2026-11)).
 > - Dual-NLE output with a **normalized timeline structure** (JianYing ↔ FCP results are interchangeable).
-> - 15 MCP tools, 35 tests, zero cloud dependencies (pure-ffmpeg tools work with LM Studio off).
+> - 15 MCP tools, 40 tests, zero cloud dependencies (pure-ffmpeg tools work with LM Studio off).
+> - Frame analysis runs **concurrently** (configurable) and **resumes from checkpoint** after an interruption.
 >
 > Quick start (macOS): install deps → load a vision model in LM Studio → point your MCP client at `server.py` (config in [启动与接入](#启动与接入)).
 
@@ -159,6 +162,8 @@ dylib，直接调用它导出的 `lvve::EncryptUtils::encrypt/decrypt` 成员函
 
 > 建议给工具调用放宽超时（如 10 分钟）：`video_analyze` 是逐帧 VLM 推理，
 > 耗时与帧数成正比（长视频传小 `max_frames` 快跑）。
+> 逐帧分析默认 2 并发（`analysis.max_concurrency`）且逐帧写检查点：
+> 中途超时/崩溃后再次调用会自动从第一个未完成帧续跑，不从头重来。
 
 **Claude Code**：
 
@@ -199,6 +204,9 @@ data/uploads/                  # 视频库（paths.upload_dir，支持子文件�
 
 - 18 个 Web 端用例（上传导入 / 分析报告 / 剪辑目录随视频移动删除等回归）
 - 17 个 MCP 端到端用例（真实 stdio 子进程 + 官方 MCP client；ffmpeg 现场生成测试视频）
+- 5 个分析管线用例（并发上限 / checkpoint 续跑 / 提示词变更作废 / 损坏回退 / 乱序完成）
+
+CI（GitHub Actions）在 push / PR 时自动跑同一套测试（Python 3.11 + 3.13）。
 
 ## 目录结构
 
@@ -208,7 +216,7 @@ backend/               # FastAPI Web 应用
   main.py              # 入口（API 路由 + 前端静态托管）
   config.py            # 配置加载（config.yaml + 环境变量）
   routes/              # videos / analysis / clips 路由
-  services/            # video_processor(抽帧) / ai_analyzer(VLM) /
+  services/            # video_processor(抽帧) / ai_analyzer(VLM) / frame_pipeline(并发+checkpoint) /
                        # video_editor(ffmpeg剪辑) / report_generator
 mcp_server/            # MCP 服务器实现
   server.py            # 15 个 MCP 工具（9 视频分析 + 6 NLE 工程读写）
@@ -220,7 +228,7 @@ mcp_server/            # MCP 服务器实现
   jianying_template.json # 新格式空草稿骨架（app 10.8 实测结构，无 donor 时回退）
   __main__.py          # python -m mcp_server（需在项目根启动）
 frontend/              # 静态前端（index.html + css + js）
-tests/                 # Web 端 18 例 + MCP 端到端 17 例
+tests/                 # Web 端 18 例 + MCP 端到端 17 例 + 分析管线 5 例
 ```
 
 ## 开发计划（Roadmap）
@@ -230,8 +238,9 @@ tests/                 # Web 端 18 例 + MCP 端到端 17 例
 **Phase 0 · 开源准备（本周）**
 - [x] 剪映 Pro 草稿加密读写打通（dlopen app dylib → EncryptUtils）
 - [x] FCP FCPXML 读写 + 推送运行中的 FCP
-- [x] 35 个测试（18 Web + 17 MCP stdio 端到端）
-- [x] MIT 许可证 + 路径通用化 + 英文摘要（本提交）
+- [x] 40 个测试（18 Web + 17 MCP stdio 端到端 + 5 分析管线）+ GitHub Actions CI
+- [x] MIT 许可证 + 路径通用化 + 英文摘要
+- [x] 逐帧分析并发化（`max_concurrency`）+ checkpoint 断点续跑
 - [ ] 修复 `video_suggest_highlights` 的 6000 字截断：10 分钟视频的帧描述也有 ~12 万字，
       现在只让 AI 看到头尾 → 改为分块分级汇总（场景级结构化数据再选片）
 
@@ -302,7 +311,7 @@ tests/                 # Web 端 18 例 + MCP 端到端 17 例
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/python -m pytest tests/ -v      # 提交前必须 35/35 绿
+.venv/bin/python -m pytest tests/ -v      # 提交前必须 40/40 绿（CI 会跑同样一套）
 ```
 
 - 改动 `mcp_server/` 请先跑 `tests/test_mcp_server.py`（真实 stdio 端到端）
