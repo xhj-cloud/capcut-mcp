@@ -122,9 +122,10 @@ async def select_highlights(
     async def _summarize_chunk(idx: int, chunk: list[str]) -> str:
         first_ts = chunk[0].split("]")[0].lstrip("[")
         last_ts = chunk[-1].split("]")[0].lstrip("[")
+        chunk_text = "\n".join(chunk)
         prompt = (
             f"以下是视频 {first_ts} ~ {last_ts} 时间段的逐秒帧描述：\n\n"
-            f"{''.join(l + '\n' for l in chunk)}\n"
+            f"{chunk_text}\n\n"
             f"请把这段时间浓缩成场景级描述，每个场景一行"
             "（场景=地点/主体/动作保持连续的片段）：\n"
             "[m:ss-m:ss] 场景简述（25字以内）\n"
