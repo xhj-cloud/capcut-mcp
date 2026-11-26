@@ -1,8 +1,8 @@
-# capcut-fcp-mcp 🎬
+# capcut-mcp 🎬
 
 本地视频 **AI 分析 + 智能高光剪辑** 的 MCP 服务器：AI agent 逐帧"看懂"视频、挑出精彩片段，**直接生成剪映 Pro / Final Cut Pro 工程文件**——不渲染最终视频，成片永远由你在 NLE 里定稿。
 
-> **English summary** — `capcut-fcp-mcp` is a local-first MCP server that turns an AI agent into a video editor:
+> **English summary** — `capcut-mcp` is a local-first MCP server that turns an AI agent into a video editor:
 >
 > 1. **`video_analyze`** — extracts frames and sends them one by one to a local VLM (LM Studio, any OpenAI-compatible endpoint) for detailed scene descriptions. Your video never leaves the machine.
 > 2. **`video_suggest_highlights`** — the agent picks highlight segments (time ranges + titles) from those descriptions.
@@ -149,7 +149,7 @@ dylib，直接调用它导出的 `lvve::EncryptUtils::encrypt/decrypt` 成员函
 ```json
 {
   "mcpServers": {
-    "capcut-fcp-mcp": {
+    "capcut-mcp": {
       "command": "<project_root>/.venv/bin/python",
       "args": ["<project_root>/server.py"]
     }
@@ -163,7 +163,7 @@ dylib，直接调用它导出的 `lvve::EncryptUtils::encrypt/decrypt` 成员函
 **Claude Code**：
 
 ```bash
-claude mcp add capcut-fcp-mcp \
+claude mcp add capcut-mcp \
   -s user \
   -- <project_root>/.venv/bin/python \
      <project_root>/server.py
