@@ -139,7 +139,7 @@ def test_list_tools(mcp_env):
     expected = {
         "video_list", "video_probe", "video_import", "video_analyze",
         "video_suggest_highlights", "video_cut", "video_list_clips",
-        "video_clip_preview", "ai_backend_check",
+        "video_clip_preview", "video_show_frames", "ai_backend_check",
     }
     assert expected <= names, f"缺少工具: {expected - names}"
 
@@ -253,6 +253,35 @@ def test_clip_preview_returns_image(mcp_env, sample_video):
     assert not result.isError, result.content
     types = [c.type for c in result.content]
     assert "image" in types, f"应返回图片内容，实际: {types}"
+
+
+def test_video_show_frames_returns_images(mcp_env, sample_video):
+    """video_show_frames 抽帧返回图片 + 时间戳说明（不依赖 LM Studio）。"""
+
+    async def go(session):
+        return await session.call_tool("video_show_frames", {
+            "video": "sample", "count": 4,
+        })
+
+    result = _run(_with_session(go, mcp_env))
+    assert not result.isError, result.content
+    texts = [c for c in result.content if c.type == "text"]
+    images = [c for c in result.content if c.type == "image"]
+    assert len(texts) == 1
+    assert len(images) == 4, f"应返回 4 张图片，实际 {len(images)}"
+    assert "图4" in texts[0].text  # 时间戳清单
+    assert all(c.data for c in images)
+    assert all(c.mimeType == "image/jpeg" for c in images)
+
+    # 无效时间段要快速报错
+    async def go2(session):
+        return await session.call_tool("video_show_frames", {
+            "video": "sample", "start": 9, "end": 2,
+        })
+
+    r2 = _run(_with_session(go2, mcp_env))
+    assert r2.isError
+    assert "时间段无效" in r2.content[0].text
 
 
 def test_analyze_fails_fast_without_lmstudio(mcp_env, sample_video):

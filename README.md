@@ -6,14 +6,14 @@
 
 > **English summary** — `capcut-mcp` is a local-first MCP server that turns an AI agent into a video editor:
 >
-> 1. **`video_analyze`** — extracts frames and sends them one by one to a local VLM (LM Studio, any OpenAI-compatible endpoint) for detailed scene descriptions. Your video never leaves the machine.
+> 1. **`video_analyze`** — extracts frames and sends them (concurrently, with checkpoint-resume) to a local VLM (LM Studio, any OpenAI-compatible endpoint) for detailed scene descriptions. Your video never leaves the machine. No VLM at all? **`video_show_frames`** returns frames as images so a multimodal agent can watch and summarize by itself.
 > 2. **`video_suggest_highlights`** — the agent picks highlight segments (time ranges + titles) from those descriptions.
 > 3. **`capcut_generate_draft` / `fcp_generate_project`** — writes the selection **as an NLE project file**: a JianYing Pro (CapCut Pro) draft, or FCPXML pushed straight into a running Final Cut Pro. No final render, ever.
 >
 > Notable points:
 > - First public read/write of the **encrypted macOS JianYing Pro** draft format — no key extraction: the app's own `libvideoeditor.dylib` does the AES-GCM work via `dlopen` (see [below](#剪映草稿加密实测-app-1080-2026-11)).
 > - Dual-NLE output with a **normalized timeline structure** (JianYing ↔ FCP results are interchangeable).
-> - 15 MCP tools, 40 tests, zero cloud dependencies (pure-ffmpeg tools work with LM Studio off).
+> - 16 MCP tools, 46 tests, zero cloud dependencies (pure-ffmpeg tools — incl. `video_show_frames` — work with LM Studio off).
 > - Frame analysis runs **concurrently** (configurable) and **resumes from checkpoint** after an interruption.
 >
 > Quick start (macOS): install deps → load a vision model in LM Studio → point your MCP client at `server.py` (config in [启动与接入](#启动与接入)).
@@ -87,7 +87,7 @@ python3 -m venv .venv
 
 把「VLM 逐帧理解 → 高光选片 → ffmpeg 导出 → NLE 工程生成」暴露成 MCP 工具，供任意 MCP 客户端接入。
 
-### 工具列表（15 个）
+### 工具列表（16 个）
 
 **视频分析**：
 
@@ -96,11 +96,12 @@ python3 -m venv .venv
 | `video_list` | 列出视频库所有视频（含分析/剪辑状态） | 否 |
 | `video_probe` | 元数据：时长/分辨率/帧率/编码（接受 video_id 或文件路径） | 否 |
 | `video_import` | 把库外视频**复制**入库（源文件不动），返回 video_id | 否 |
-| `video_analyze` | 抽帧 + VLM 逐帧描述 + 综合报告；已有缓存直接返回（`force=true` 重跑） | 是 |
-| `video_suggest_highlights` | AI 基于分析结果推荐精彩片段（时间段 + 标题） | 是 |
+| `video_analyze` | 抽帧 + VLM 逐帧描述（并发 + 断点续跑）+ 综合报告；已有缓存直接返回（`force=true` 重跑）；`model` 可指定别的视觉端点 | 是 |
+| `video_suggest_highlights` | AI 基于分析结果推荐精彩片段（时间段 + 标题）；长视频自动分块分级汇总，中间内容不丢失 | 是 |
 | `video_cut` | 按时间段导出片段（默认重编码精确切点；`fast=true` 流复制秒出） | 否 |
 | `video_list_clips` | 列出已导出剪辑（文件名/大小/时长） | 否 |
 | `video_clip_preview` | 从剪辑抽一帧返回**图片**，供 agent 目检成片 | 否 |
+| `video_show_frames` | 均匀抽 N 帧返回**图片**，agent 用自己的视觉能力直接看视频出概况/选片（支持时间段放大） | 否 |
 | `ai_backend_check` | 诊断 LM Studio 连接 + 视觉模型能力 | — |
 
 **NLE 工程读写**（AI 剪辑只产出工程文件，不渲染最终视频）：
@@ -114,9 +115,13 @@ python3 -m venv .venv
 | `capcut_read_draft` | 读剪映草稿 → 归一化时间线（与 FCP 输出结构一致） | 优先解密 `draft_info.json`（可信源）；时间换算为秒 |
 | `capcut_generate_draft` | 片段列表 → 新草稿（写入草稿目录 + 登记注册表） | 全克隆 donor + 5 处重新加密；素材不在 `~/Movies` 自动复制；以 app 打开为准 |
 
-推荐 agent 工作流：`video_list`/`video_probe` 看素材 → `video_import` 入库 →
-`video_analyze`（长视频先小 `max_frames` 快跑）→ `video_suggest_highlights` →
-`video_cut` → `video_clip_preview` 目检。
+推荐 agent 工作流（两条，按需选）：
+
+- **本地 VLM 管线**：`video_list`/`video_probe` 看素材 → `video_import` 入库 →
+  `video_analyze`（长视频先小 `max_frames` 快跑）→ `video_suggest_highlights` →
+  `video_cut` → `video_clip_preview` 目检
+- **agent 自己看**（不需要 LM Studio）：`video_show_frames` 看分镜图出概况 →
+  agent 直接挑时间段 → `video_cut` / NLE 工程生成
 
 NLE 工作流：分析选段后二选一 ——
 `fcp_generate_project`（推送到 Final Cut Pro，素材自动入库）或
@@ -203,12 +208,13 @@ data/uploads/                  # 视频库（paths.upload_dir，支持子文件�
 ```
 
 - 18 个 Web 端用例（上传导入 / 分析报告 / 剪辑目录随视频移动删除等回归）
-- 17 个 MCP 端到端用例（真实 stdio 子进程 + 官方 MCP client；ffmpeg 现场生成测试视频）
+- 18 个 MCP 端到端用例（真实 stdio 子进程 + 官方 MCP client；ffmpeg 现场生成测试视频）
 - 5 个分析管线用例（并发上限 / checkpoint 续跑 / 提示词变更作废 / 损坏回退 / 乱序完成）
+- 5 个选片用例（单级直选 / 分级两级汇总 / 块失败回退 / 分块不变量 / 自定义提示词）
 
 CI（GitHub Actions）在 push / PR 时自动跑同一套测试（Python 3.11 + 3.13）。
 其中 2 个 NLE 用例（FCP DTD 校验 / 剪映草稿读写）依赖本机安装 Final Cut Pro / 剪映 Pro，
-缺失时自动跳过——CI（Linux）显示 38 passed + 2 skipped，本机 Mac 全量 40 个。
+缺失时自动跳过——CI（Linux）显示 44 passed + 2 skipped，本机 Mac 全量 46 个。
 
 ## 目录结构
 
@@ -221,7 +227,8 @@ backend/               # FastAPI Web 应用
   services/            # video_processor(抽帧) / ai_analyzer(VLM) / frame_pipeline(并发+checkpoint) /
                        # video_editor(ffmpeg剪辑) / report_generator
 mcp_server/            # MCP 服务器实现
-  server.py            # 15 个 MCP 工具（9 视频分析 + 6 NLE 工程读写）
+  server.py            # 16 个 MCP 工具（10 视频分析 + 6 NLE 工程读写）
+  highlight_selection.py # 高光选片（单级直选 / 长视频分块分级汇总）
   library.py           # 视频库共享工具（解析/导入/防覆盖输出）
   fcp_xml.py           # FCPXML 构建/解析 + 官方 DTD 本地校验
   fcp_live.py          # FCP 推送（Launch Services）+ 库磁盘扫描
@@ -243,16 +250,16 @@ tests/                 # Web 端 18 例 + MCP 端到端 17 例 + 分析管线 5 
 - [x] 40 个测试（18 Web + 17 MCP stdio 端到端 + 5 分析管线）+ GitHub Actions CI
 - [x] MIT 许可证 + 路径通用化 + 英文摘要
 - [x] 逐帧分析并发化（`max_concurrency`）+ checkpoint 断点续跑
-- [ ] 修复 `video_suggest_highlights` 的 6000 字截断：10 分钟视频的帧描述也有 ~12 万字，
-      现在只让 AI 看到头尾 → 改为分块分级汇总（场景级结构化数据再选片）
+- [x] 修复 `video_suggest_highlights` 的 6000 字截断：10 分钟视频的帧描述也有 ~12 万字，
+      旧实现只让 AI 看到头尾 → 分块分级汇总（场景级描述再选片，`scene_list` 返回压缩结果供核对）
 
 **Phase 1 · 分析质量（1~2 周）** ← 活动视频的最大质量杠杆
-- [ ] 多模态路线 A `video_show_frames`（已定设计，待实现）：均匀抽 N 帧（默认 12、上限 48、
-      可指定时间段）作为图片返回给 agent，由 agent 自己的视觉模型出概况/选片——
-      **不依赖 LM Studio**，纯 ffmpeg；支持"把 3:00–4:00 按 10 秒间隔再看一遍"的交互式放大
-- [ ] 多模态路线 B BYO 模型（已定设计，待实现）：`video_analyze` / `video_suggest_highlights`
-      加可选 `model` 参数指定视觉端点（LM Studio 多模型按任务挑；换端点走 `LM_STUDIO_URL`
-      环境变量；指向云端=用户显式选择，文档注明）。目标：LM Studio 加载纯文本模型不再是死路
+- [x] 多模态路线 A `video_show_frames`：均匀抽 N 帧（默认 12、上限 48、可指定时间段）
+      作为图片返回给 agent，由 agent 自己的视觉模型出概况/选片——**不依赖 LM Studio**，
+      纯 ffmpeg；支持"把 3:00–4:00 按 10 秒间隔再看一遍"的交互式放大
+- [x] 多模态路线 B BYO 模型：`video_analyze` / `video_suggest_highlights` 加可选 `model`
+      参数指定视觉端点（LM Studio 多模型按任务挑；换端点走 `LM_STUDIO_URL` 环境变量；
+      指向云端=用户显式选择）。`ai_backend_check` 报错时给出三条出路，纯文本模型不再是死路
 - [ ] 音频理解：本地 ASR（whisper.cpp / LM Studio 音频模型）→ 带时间戳转录；
       按"说了什么"选片（金句、掌声、笑声、关键讲话），画面+文字双通道
 - [ ] 场景自适应采样：场景切点检测（ffmpeg）+ 两级采样（粗扫全部场景 →
@@ -285,7 +292,9 @@ tests/                 # Web 端 18 例 + MCP 端到端 17 例 + 分析管线 5 
   `draft_info.json` 验证（能解出可读 JSON 即可继续用）；失效时需重新逆向，shim 本身不用改
 - **FCP 无程序化导出**（Apple 只开放导入）：读已有工程需手动 文件→导出→XML，
   或用 `fcp_list_libraries` 磁盘扫描定位
-- **LM Studio 需运行并加载视觉模型**；纯 ffmpeg 工具（probe/import/cut/NLE 生成）不依赖
+- **走本地 VLM 的路径需 LM Studio 运行并加载视觉模型**；纯 ffmpeg 工具
+  （probe/import/cut/NLE 生成/`video_show_frames`）不依赖——`video_show_frames`
+  让多模态 agent 直接看帧出概况，是"LM Studio 没起/没视觉模型"时的完整替代
 - **剪映 Pro 是 macOS 沙盒应用**：仅 `~/Movies` 全可读 + 用户选定书签；
   库外素材自动复制到 `~/Movies/JianYing-AI-素材/`（可用 `CAPCUT_MEDIA_DIR` 改目录）
 - 剪映/FCP 的 app 升级可能改变草稿结构或 FCPXML 行为，以"app 打开验证"为准
@@ -319,7 +328,7 @@ tests/                 # Web 端 18 例 + MCP 端到端 17 例 + 分析管线 5 
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/python -m pytest tests/ -v      # 提交前必须 40/40 绿（CI 会跑同样一套）
+.venv/bin/python -m pytest tests/ -v      # 提交前必须 46/46 绿（CI 会跑同样一套）
 ```
 
 - 改动 `mcp_server/` 请先跑 `tests/test_mcp_server.py`（真实 stdio 端到端）

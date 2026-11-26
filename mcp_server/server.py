@@ -60,11 +60,12 @@ class NleClip(BaseModel):
     name: str = ""
 
 
-def _analyzer() -> AIAnalyzer:
+def _analyzer(model: str = "") -> AIAnalyzer:
+    """构造 AI 分析器。model 空 = 用 config.yaml；换端点走 LM_STUDIO_URL 环境变量。"""
     return AIAnalyzer(
         base_url=config.lm_studio.base_url,
         api_key=config.lm_studio.api_key,
-        model=config.lm_studio.model,
+        model=model or config.lm_studio.model,
         timeout=config.lm_studio.timeout,
     )
 
@@ -108,6 +109,7 @@ async def video_analyze(
     max_frames: int = 0,
     custom_prompt: str = "",
     force: bool = False,
+    model: str = "",
 ) -> dict:
     """AI 逐帧分析视频: 抽帧 → VLM 逐帧画面描述 → 生成综合报告。
 
@@ -116,6 +118,8 @@ async def video_analyze(
     max_frames: 最大帧数，0=用配置默认（600，约 10 分钟视频）；长视频建议调小快速分析。
     custom_prompt: 自定义逐帧分析提示词（默认中文详细描述画面）。
     force: 已存在分析缓存时是否强制重跑（默认 false，直接返回缓存，省时省算力）。
+    model: 覆盖 config.yaml 的模型名（BYO 视觉端点：LM Studio 多模型按任务挑；
+           指向云端 OpenAI 兼容 API 属用户显式选择，需先设 LM_STUDIO_URL 环境变量）。
 
     返回: 视频元数据、成功/失败帧数、综合摘要、报告文件路径、逐帧描述（截断到 200 字/条）。
     失败处理: LM Studio 不可达时快速报错；个别帧失败不中断，计入 failed 并在描述中标记。
@@ -145,12 +149,13 @@ async def video_analyze(
             ],
         }
 
-    analyzer = _analyzer()
+    analyzer = _analyzer(model=model)
     conn = await analyzer.test_connection()
     if not conn.get("connected"):
         raise RuntimeError(
             f"LM Studio 不可达（{config.lm_studio.base_url}）: {conn.get('error', '未知错误')}。"
             "请先启动 LM Studio 并加载视觉多模态模型（如 LLaVA / Qwen2-VL），或用 ai_backend_check 诊断。"
+            "不想用本地 VLM？可改用 video_show_frames 让 agent 直接看帧出概况。"
         )
 
     interval = frame_interval or config.analysis.frame_interval
@@ -230,12 +235,16 @@ async def video_analyze(
 
 
 @mcp.tool()
-async def video_suggest_highlights(video: str, count: int = 0, custom_prompt: str = "") -> dict:
+async def video_suggest_highlights(video: str, count: int = 0, custom_prompt: str = "", model: str = "") -> dict:
     """让 AI 基于已有分析结果推荐精彩片段（时间段 + 标题）。
 
     前置: 该视频必须已 video_analyze（没有缓存会报错提示先分析）。
-    count: 期望片段数（0=按帧数自动，5~8 个）。
+    count: 期望片段数（0=自动 5~8 个）。
     custom_prompt: 自定义选片标准（默认: 场景变化明显、内容丰富、画面精彩、有故事性）。
+    model: 覆盖 config.yaml 的模型名（LM Studio 加载多个模型时按任务挑，如用纯文本模型选片更快）；空=用配置。
+
+    长视频自动分级汇总: 帧描述超限时先按时间段分块压缩成场景级描述再选片，
+    中间内容不丢失（scene_list 返回压缩后的场景列表供核对）。
 
     返回: clips=[{start, end, title}]（秒），以及 AI 原始回复 ai_response 供人工核对。
     拿到建议后直接传给 video_cut 导出。
@@ -253,52 +262,28 @@ async def video_suggest_highlights(video: str, count: int = 0, custom_prompt: st
     if not valid_frames:
         raise ValueError(f"视频 {path.stem} 的所有帧分析都失败了，请重新 video_analyze（检查 LM Studio 是否加载了视觉模型）。")
 
-    descriptions_text = "\n".join(
-        f"[{f['timestamp_display']}] {f['description'][:200]}" for f in valid_frames
-    )
-    if len(descriptions_text) > 6000:
-        descriptions_text = descriptions_text[:4000] + "\n...(中间省略)...\n" + descriptions_text[-2000:]
-
-    if count and count > 0:
-        range_text = f"正好 {count} 个"
-    else:
-        range_text = f"{min(5, len(valid_frames) // 10)} 到 {min(8, len(valid_frames) // 6)} 个"
-
-    prompt = custom_prompt or (
-        f"视频总时长约 {int(duration)} 秒。请根据以上逐秒帧描述，识别出 {range_text} 值得剪辑的精彩片段。\n\n"
-        "选择标准：场景变化明显、内容丰富、画面精彩、有故事性的片段。\n\n"
-        "请严格按照以下格式输出（每行一个片段）：\n"
-        "[开始时间-结束时间] 片段标题\n\n"
-        "时间格式为 分:秒，例如：\n"
-        "[0:30-1:45] 城市航拍全景\n"
-        "[2:10-3:20] 人物特写对话\n\n"
-        "注意：开始时间和结束时间不能超过视频总时长，每个片段至少2秒。"
-    )
-
-    analyzer = _analyzer()
+    from mcp_server.highlight_selection import select_highlights
+    analyzer = _analyzer(model=model)
     try:
-        ai_response = await analyzer.client.chat.completions.create(
-            model=await analyzer._get_available_model(),
-            messages=[{
-                "role": "user",
-                "content": f"以下是一个视频的逐秒帧描述：\n\n{descriptions_text}\n\n{prompt}",
-            }],
-            max_tokens=800,
-            temperature=0.5,
+        sel = await select_highlights(
+            analyzer, valid_frames, duration,
+            count=count, custom_prompt=custom_prompt,
         )
-        ai_text = ai_response.choices[0].message.content.strip()
     except Exception as e:
         raise RuntimeError(f"AI 剪辑建议失败: {e}")
 
-    clips = VideoEditor.parse_clip_suggestions(ai_text, duration)
     result = {
         "video_id": path.stem,
         "duration": duration,
-        "clips": clips,
-        "total": len(clips),
-        "ai_response": ai_text,
+        "clips": sel["clips"],
+        "total": len(sel["clips"]),
+        "ai_response": sel["ai_response"],
+        "stages": sel["stages"],
+        "chunks": sel["chunks"],
     }
-    if not clips:
+    if sel["scene_list"]:
+        result["scene_list"] = sel["scene_list"]
+    if not sel["clips"]:
         result["warning"] = "AI 回复中没解析出有效时间段，可看 ai_response 原文，或换 custom_prompt 重试。"
     return result
 
@@ -427,6 +412,73 @@ async def video_clip_preview(video: str, clip: str, at_seconds: float = -1) -> l
 
 
 @mcp.tool()
+async def video_show_frames(video: str, start: float = 0, end: float = 0, count: int = 12, max_side: int = 768) -> list:
+    """均匀抽帧返回图片，让 agent 用自己的视觉能力直接"看"视频出概况——不依赖 LM Studio。
+
+    video: video_id 或文件路径。
+    start/end: 时间段（秒）；end=0 表示整片。
+    count: 抽帧数（默认 12，1~48；10 分钟视频 12 帧≈50 秒一帧的粗览）。
+    max_side: 返回图片最大边长（像素，默认 768，控制 token 开销）。
+
+    返回: 文字说明（含每帧时间戳）+ 按时间顺序的 N 张图片。
+    多模态 agent 工作流: 看分镜图出概况/挑精彩段落 → video_cut / capcut_generate_draft /
+    fcp_generate_project 直接出工程。想密看某段：带 start/end 再调一次即可。
+    """
+    path = library.resolve_video(video)
+    info = library.probe_video(path)
+    duration = info.get("duration_seconds") or 0
+    if duration <= 0:
+        raise ValueError(f"无法获取视频时长: {path}")
+
+    count = max(1, min(48, int(count)))
+    max_side = max(128, min(1568, int(max_side)))
+    if end <= 0:
+        end = duration
+    if start < 0:
+        start = 0
+    if start >= end - 0.1:
+        raise ValueError(f"时间段无效: start={start}s >= end={end}s（视频时长 {duration:.1f}s）")
+    end = min(end, duration)
+
+    if count == 1:
+        times = [(start + end) / 2]
+    else:
+        times = [start + (end - start) * i / (count - 1) for i in range(count)]
+    # 末端钳制 0.2s：seek 越过最后一帧时 ffmpeg 会 rc=0 但什么都不写（EOF 边界不可靠）
+    times = [min(t, max(0.0, duration - 0.2)) for t in times]
+
+    import tempfile
+    note_lines = [
+        f"[{path.stem}] 时长 {duration:.0f}s（{info.get('resolution', '?')} @ {info.get('fps', '?')}fps）"
+        f"，区间 {start:.0f}~{end:.0f}s 均匀抽 {count} 帧",
+        "  ".join(f"图{i + 1}={int(t // 60)}:{int(t % 60):02d}" for i, t in enumerate(times)),
+        "想密看某段: 带 start/end 再调一次（如 start=180, end=240, count=12）。",
+    ]
+
+    # format=yuvj420p: 部分视频末帧的色度范围元数据缺失，mjpeg 编码器按严格标准会拒收
+    scale = (f"scale='if(gt(iw,{max_side}),{max_side},iw)':'if(gt(ih,{max_side}),{max_side},ih)',"
+             "format=yuvj420p")
+    contents: list = [{"type": "text", "text": "\n".join(note_lines)}]
+    tmpdir = Path(tempfile.mkdtemp(prefix="va_show_"))
+    try:
+        for i, t in enumerate(times):
+            out = tmpdir / f"f{i}.jpg"
+            proc = await asyncio.create_subprocess_exec(
+                "ffmpeg", "-v", "error", "-ss", f"{t:.3f}", "-i", str(path),
+                "-frames:v", "1", "-vf", scale, "-q:v", "4", "-y", str(out),
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            _, stderr = await asyncio.wait_for(proc.communicate(), timeout=60)
+            if proc.returncode != 0 or not out.is_file():
+                raise RuntimeError(f"第 {i + 1} 帧抽帧失败 @ {t:.1f}s: {stderr.decode(errors='replace')[:200]}")
+            contents.append(Image(data=out.read_bytes(), format="jpeg"))
+    finally:
+        import shutil as _shutil
+        _shutil.rmtree(tmpdir, ignore_errors=True)
+    return contents
+
+
+@mcp.tool()
 async def ai_backend_check() -> dict:
     """诊断 AI 后端（LM Studio）: 连接状态 + 当前模型是否支持视觉识别。
 
@@ -442,9 +494,18 @@ async def ai_backend_check() -> dict:
     }
     if conn.get("connected"):
         result["vision"] = await analyzer.check_vision_capability()
+        if not result["vision"].get("vision_supported"):
+            result["hint"] = (
+                "当前加载的是纯文本模型。三条出路：① 换视觉多模态模型（LLaVA / Qwen2-VL / Gemma 系）；"
+                "② 用 video_show_frames 让 agent 直接看帧出概况（不需要 LM Studio）；"
+                "③ 给 video_analyze 传 model 参数指定别的视觉端点。"
+            )
     else:
         result["error"] = conn.get("error")
-        result["hint"] = "启动 LM Studio 并加载视觉多模态模型（如 LLaVA / Qwen2-VL），Server 端口 1234。"
+        result["hint"] = (
+            "启动 LM Studio 并加载视觉多模态模型（如 LLaVA / Qwen2-VL），Server 端口 1234；"
+            "或不依赖 LM Studio：用 video_show_frames 让 agent 直接看帧。"
+        )
     return result
 
 
