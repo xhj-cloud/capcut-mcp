@@ -2,8 +2,7 @@
 video-analyzer MCP 服务器入口（stdio 传输）。
 
 从任意 cwd 启动（推荐，MCP 客户端配置用这个）:
-    /Users/xianghaojing/projects/video-analyzer/.venv/bin/python \
-        /Users/xianghaojing/projects/video-analyzer/server.py
+    <venv>/bin/python <project_root>/server.py
 
 等价于在项目根目录下:  python -m mcp_server
 """

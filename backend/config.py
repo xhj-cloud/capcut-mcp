@@ -11,7 +11,7 @@ from typing import Optional
 
 @dataclass
 class ServerConfig:
-    host: str = "0.0.0.0"
+    host: str = "127.0.0.1"  # 服务无鉴权，默认仅本机；局域网访问需显式改 0.0.0.0
     port: int = 8000
 
 

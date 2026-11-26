@@ -1,27 +1,54 @@
-# Video AI Analyzer 🎬
+# capcut-fcp-mcp 🎬
 
-本地视频 **AI 分析 + 智能剪辑** 系统：
+本地视频 **AI 分析 + 智能高光剪辑** 的 MCP 服务器：AI agent 逐帧"看懂"视频、挑出精彩片段，**直接生成剪映 Pro / Final Cut Pro 工程文件**——不渲染最终视频，成片永远由你在 NLE 里定稿。
 
-1. 上传视频，按秒抽帧
-2. 本地 LLM（LM Studio，OpenAI 兼容 API）**逐帧理解画面**，生成分析报告
-3. AI 根据逐帧描述**推荐精彩片段**（高光选片）
-4. **ffmpeg 导出剪辑**（精确/快速两种模式，绝不覆盖已有文件）
+> **English summary** — `capcut-fcp-mcp` is a local-first MCP server that turns an AI agent into a video editor:
+>
+> 1. **`video_analyze`** — extracts frames and sends them one by one to a local VLM (LM Studio, any OpenAI-compatible endpoint) for detailed scene descriptions. Your video never leaves the machine.
+> 2. **`video_suggest_highlights`** — the agent picks highlight segments (time ranges + titles) from those descriptions.
+> 3. **`capcut_generate_draft` / `fcp_generate_project`** — writes the selection **as an NLE project file**: a JianYing Pro (CapCut Pro) draft, or FCPXML pushed straight into a running Final Cut Pro. No final render, ever.
+>
+> Notable points:
+> - First public read/write of the **encrypted macOS JianYing Pro** draft format — no key extraction: the app's own `libvideoeditor.dylib` does the AES-GCM work via `dlopen` (see [below](#剪映草稿加密实测-app-1080-2026-11)).
+> - Dual-NLE output with a **normalized timeline structure** (JianYing ↔ FCP results are interchangeable).
+> - 15 MCP tools, 35 tests, zero cloud dependencies (pure-ffmpeg tools work with LM Studio off).
+>
+> Quick start (macOS): install deps → load a vision model in LM Studio → point your MCP client at `server.py` (config in [启动与接入](#启动与接入)).
 
 两种用法，共用同一套服务层：
 
 | 形态 | 入口 | 适合 |
 |---|---|---|
 | Web 应用 | FastAPI + 前端页面（端口 5000） | 人在浏览器里点点点 |
-| **MCP 服务器** | `python -m mcp_server`（stdio） | 让 AI agent（DSH / Claude Code / Cursor…）直接剪辑视频 |
+| **MCP 服务器** | `python server.py`（stdio） | 让 AI agent（DSH / Claude Code / Cursor…）直接剪辑视频 |
 
-全部在本机运行，视频不上传任何云服务。
+## 工作原理
+
+```
+  视频文件                本地 LM Studio（VLM）              NLE 工程
+┌────────────┐   抽帧(ffmpeg)   ┌──────────────┐   选片提示   ┌──────────────────┐
+│ VID0001.   │ ───────────────> │ 逐帧画面描述  │ ───────────> │ 剪映 Pro 草稿     │
+│ mp4        │   每 1s 一帧     │ + 综合报告    │   AI 推荐    │ （5 处重新加密）  │
+└────────────┘                  └──────────────┘  时间段+标题  └──────────────────┘
+      │                                     │                        或
+      │  video_cut (ffmpeg 导出片段)         │  缓存到 .json/.md        ┌──────────────────┐
+      └────────────────────────────────────>│  <──────────────────────>│ Final Cut Pro    │
+                                            └──────────────┘  FCPXML 推送 │ （.fcpbundle）  │
+                                                                           └──────────────────┘
+```
+
+- 全部在本机运行，视频不上传任何云服务
+- 分析结果按文件缓存，重复分析零成本（`force=true` 重跑）
+- AI 剪辑**只产工程文件**：不渲染、不导出最终视频
 
 ## 依赖
 
 - Python 3.10+（venv）
 - ffmpeg / ffprobe 在 PATH 中（`brew install ffmpeg`）
 - LM Studio（或任何 OpenAI 兼容端点），加载一个**视觉多模态模型**（如 LLaVA、Qwen2-VL）
-  - AI 分析/选片功能依赖它；probe/import/cut 等纯 ffmpeg 功能不依赖
+  - AI 分析/选片功能依赖它；probe/import/cut/NLE 工程生成等纯 ffmpeg 功能不依赖
+- 剪映 Pro（macOS，`capcut_*` 工具需要；首次写入会自动编译一个加解密 shim，需 clang++）
+- Final Cut Pro（`fcp_*` 推送工具需要；`fcp_read_project` 只需 XML 文件）
 
 ```bash
 python3 -m venv .venv
@@ -38,6 +65,7 @@ python3 -m venv .venv
 | `analysis.frame_interval` | 抽帧间隔秒数（默认 1） | — |
 | `analysis.max_frames` | 单次分析最大帧数（默认 600 ≈ 10 分钟视频） | — |
 | `paths.upload_dir` | 视频库目录（相对项目根，默认 `./data/uploads`，支持子文件夹） | — |
+| `server.host` | Web 应用监听地址（默认 `127.0.0.1`，**无鉴权，勿直接暴露公网**） | — |
 | `server.port` | Web 应用端口（默认 5000） | `PORT` |
 
 配置文件查找顺序：`$VIDEO_ANALYZER_CONFIG` → `./config.yaml` → 项目根 `config.yaml`。
@@ -54,7 +82,7 @@ python3 -m venv .venv
 
 ## MCP 服务器
 
-把「VLM 逐帧理解 → 高光选片 → ffmpeg 导出」暴露成 MCP 工具，供任意 MCP 客户端接入。
+把「VLM 逐帧理解 → 高光选片 → ffmpeg 导出 → NLE 工程生成」暴露成 MCP 工具，供任意 MCP 客户端接入。
 
 ### 工具列表（15 个）
 
@@ -92,9 +120,9 @@ NLE 工作流：分析选段后二选一 ——
 `capcut_generate_draft`（生成剪映 Pro 草稿）；读回已有工程用
 `fcp_read_project` / `capcut_read_draft`，归一化结构一致可互换处理。
 
-#### 剪映草稿加密（实测 app 10.8.0, 2026-11）
+### 剪映草稿加密（实测 app 10.8.0, 2026-11）
 
-剪映 Pro 的草稿是加密的：`draft_info.json`（时间线，可信源）、
+剪映 Pro（macOS）的草稿是加密的：`draft_info.json`（时间线，可信源）、
 `template-2.tmp`、`Timelines/<uuid>/draft_info.json|template-2.tmp`、
 `draft_meta_info.json`（元数据）共 5 处密文。AES-GCM 密钥内嵌在 app 的
 `libvideoeditor.dylib` 中，不导出。
@@ -114,15 +142,16 @@ dylib，直接调用它导出的 `lvve::EncryptUtils::encrypt/decrypt` 成员函
 ### 启动与接入
 
 入口是顶层 `server.py`（从任意 cwd 可启动；等价于项目根下 `python -m mcp_server`）。
+下面用 `<project_root>` 指代仓库克隆目录、`<venv-python>` 指代 venv 里的 python。
 
 **通用 JSON 配置**（DSH / Claude Desktop / Cursor / Windsurf / Zed 等）：
 
 ```json
 {
   "mcpServers": {
-    "video-analyzer": {
-      "command": "/Users/xianghaojing/projects/video-analyzer/.venv/bin/python",
-      "args": ["/Users/xianghaojing/projects/video-analyzer/server.py"]
+    "capcut-fcp-mcp": {
+      "command": "<project_root>/.venv/bin/python",
+      "args": ["<project_root>/server.py"]
     }
   }
 }
@@ -134,17 +163,16 @@ dylib，直接调用它导出的 `lvve::EncryptUtils::encrypt/decrypt` 成员函
 **Claude Code**：
 
 ```bash
-claude mcp add video-analyzer \
+claude mcp add capcut-fcp-mcp \
   -s user \
-  -- /Users/xianghaojing/projects/video-analyzer/.venv/bin/python \
-     /Users/xianghaojing/projects/video-analyzer/server.py
+  -- <project_root>/.venv/bin/python \
+     <project_root>/server.py
 ```
 
 手动冒烟测试（在任意目录）：
 
 ```bash
-/Users/xianghaojing/projects/video-analyzer/.venv/bin/python \
-    /Users/xianghaojing/projects/video-analyzer/server.py
+<project_root>/.venv/bin/python <project_root>/server.py
 # 应静默等待 stdio；另开终端用任意 MCP 客户端连上它
 ```
 
@@ -170,18 +198,18 @@ data/uploads/                  # 视频库（paths.upload_dir，支持子文件�
 ```
 
 - 18 个 Web 端用例（上传导入 / 分析报告 / 剪辑目录随视频移动删除等回归）
-- 12 个 MCP 端到端用例（真实 stdio 子进程 + 官方 MCP client；ffmpeg 现场生成测试视频）
+- 17 个 MCP 端到端用例（真实 stdio 子进程 + 官方 MCP client；ffmpeg 现场生成测试视频）
 
 ## 目录结构
 
 ```
+server.py              # MCP 服务器入口（stdio，任意 cwd 可启动）
 backend/               # FastAPI Web 应用
   main.py              # 入口（API 路由 + 前端静态托管）
   config.py            # 配置加载（config.yaml + 环境变量）
   routes/              # videos / analysis / clips 路由
   services/            # video_processor(抽帧) / ai_analyzer(VLM) /
                        # video_editor(ffmpeg剪辑) / report_generator
-server.py              # MCP 服务器入口（stdio，任意 cwd 可启动）
 mcp_server/            # MCP 服务器实现
   server.py            # 15 个 MCP 工具（9 视频分析 + 6 NLE 工程读写）
   library.py           # 视频库共享工具（解析/导入/防覆盖输出）
@@ -194,3 +222,92 @@ mcp_server/            # MCP 服务器实现
 frontend/              # 静态前端（index.html + css + js）
 tests/                 # Web 端 18 例 + MCP 端到端 17 例
 ```
+
+## 开发计划（Roadmap）
+
+> 目标场景：≤10 分钟的活动/讲座/会议素材 → 高光混剪工程文件。
+
+**Phase 0 · 开源准备（本周）**
+- [x] 剪映 Pro 草稿加密读写打通（dlopen app dylib → EncryptUtils）
+- [x] FCP FCPXML 读写 + 推送运行中的 FCP
+- [x] 35 个测试（18 Web + 17 MCP stdio 端到端）
+- [x] MIT 许可证 + 路径通用化 + 英文摘要（本提交）
+- [ ] 修复 `video_suggest_highlights` 的 6000 字截断：10 分钟视频的帧描述也有 ~12 万字，
+      现在只让 AI 看到头尾 → 改为分块分级汇总（场景级结构化数据再选片）
+
+**Phase 1 · 分析质量（1~2 周）** ← 活动视频的最大质量杠杆
+- [ ] 音频理解：本地 ASR（whisper.cpp / LM Studio 音频模型）→ 带时间戳转录；
+      按"说了什么"选片（金句、掌声、笑声、关键讲话），画面+文字双通道
+- [ ] 场景自适应采样：场景切点检测（ffmpeg）+ 两级采样（粗扫全部场景 →
+      有趣场景密抽），提高敬酒/握手/颁奖等瞬间的命中率
+- [ ] 叙事结构选片：开场-发展-高潮-收尾、相似镜头去重、节奏控制
+- [ ] 选片预览：候选片段缩略图九宫格 + 描述，用户确认后才生成工程
+
+**Phase 2 · 工程能力（1~2 月）**
+- [ ] 自动字幕：ASR 时间戳 → 剪映文字轨 / FCP 字幕轨（讲座、活动视频刚需）
+- [ ] 剪映草稿增强：标题/花字、转场、BGM
+- [ ] FCP 能力对标（参考 [fcp-mcp-server](https://github.com/DareDev256/fcp-mcp-server) 的公开做法）：
+      预览 filmstrip、静音移除、QC（闪帧/空隙/重复素材）
+- [ ] 剪映 Windows 版支持（社区 [pyJianYingDraft](https://pypi.org/project/pyjianyingdraft/) 活跃，Mac Pro 版目前是本项目独解）
+- [ ] 一键安装脚本（brew ffmpeg + LM Studio 视觉模型推荐）
+
+**Phase 3 · 生态（长期）**
+- [ ] 多机位切换、片头/片尾模板系统
+- [ ] 输出预设：9:16 竖屏（抖音）/ 16:9（B 站）/ 1:1（朋友圈）
+- [ ] Web UI 升级：拖拽时间线 + 高光确认
+- [ ] 剪映版本兼容矩阵 + 密钥轮换自动检测（app 升级后主动告警）
+
+**非目标（明确不做）**
+- ❌ 渲染最终视频 —— AI 剪辑只产 NLE 工程文件，定稿与导出由人完成
+- ❌ 云 API —— 视频与模型全部本地（未来 ASR 也本地）
+- ❌ 二进制 patch FCP/剪映 —— 只用官方格式（FCPXML）与 app 自带代码（EncryptUtils）
+
+## 已知限制与风险
+
+- **剪映 Pro 草稿是非官方加密格式**：app 升级可能轮换密钥 → 用 `jy_decrypt` 解
+  `draft_info.json` 验证（能解出可读 JSON 即可继续用）；失效时需重新逆向，shim 本身不用改
+- **FCP 无程序化导出**（Apple 只开放导入）：读已有工程需手动 文件→导出→XML，
+  或用 `fcp_list_libraries` 磁盘扫描定位
+- **LM Studio 需运行并加载视觉模型**；纯 ffmpeg 工具（probe/import/cut/NLE 生成）不依赖
+- **剪映 Pro 是 macOS 沙盒应用**：仅 `~/Movies` 全可读 + 用户选定书签；
+  库外素材自动复制到 `~/Movies/JianYing-AI-素材/`（可用 `CAPCUT_MEDIA_DIR` 改目录）
+- 剪映/FCP 的 app 升级可能改变草稿结构或 FCPXML 行为，以"app 打开验证"为准
+
+## 与相关项目对比（2026-11）
+
+| 项目 | 定位 | 与本项目差异 |
+|---|---|---|
+| [fcp-mcp-server](https://github.com/DareDev256/fcp-mcp-server) | FCPXML 深度编辑：102 个操作（QC/关键帧/节拍同步/AI 生成填充/MCP Apps 时间线 UI） | 不做 VLM 逐帧理解，不能"看视频找高光"；仅 FCP 单 NLE |
+| [pyJianYingDraft](https://pypi.org/project/pyjianyingdraft/) | 剪映草稿生成/导出（Python，Windows 为主） | 无 Mac Pro 版加密读写，无 VLM 分析，无 FCP |
+| [FableCut](https://github.com/ronak-create/FableCut) | 浏览器 JSON 时间线编辑器，AI agent 可驱动 | 无本地 VLM 分析，不产 NLE 工程文件 |
+| [vision-tool](https://github.com/farhanic017/vision-tool) | MCP 视觉/视频理解服务器 | 只做分析，不产 NLE 工程 |
+| **本项目** | **VLM 逐帧理解 → 高光选片 → 剪映 Pro / FCP 工程文件**，全本地 | 首个公开的 Mac 剪映 Pro 10.x 草稿加密读写；双 NLE 归一化时间线 |
+
+定位说明：FCP 深度编辑赛道已有强竞品（fcp-mcp-server），本项目 FCP 侧只保证
+"AI 高光组装"够用（片段顺序拼接 + 素材入库 + 推送），深度编辑能力按 Phase 2
+路线渐进对标，不与它拼 102 个操作。
+
+## 法律声明
+
+- 本项目仅供个人学习与研究使用。剪映草稿加密实现基于 **app 自带的官方代码**
+  （`dlopen` 调用其导出的 `EncryptUtils`），不含密钥、不分发 app 二进制；
+  密钥与格式版权归剪映（CapCut）所有
+- 剪映、CapCut、Final Cut Pro 为各自公司的商标，本项目与其无任何隶属或背书关系
+- 请仅对自身拥有使用权的视频进行编辑，并遵守各 app 服务条款与当地法律法规
+- 因使用本项目导致的 app 账号/数据问题，作者不承担责任
+
+## 贡献
+
+欢迎 Issue 与 PR。开发流程：
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/python -m pytest tests/ -v      # 提交前必须 35/35 绿
+```
+
+- 改动 `mcp_server/` 请先跑 `tests/test_mcp_server.py`（真实 stdio 端到端）
+- 剪映相关改动必须"app 打开验证"通过，并在 Issue 里注明 app 版本
+
+## 许可证
+
+[MIT](LICENSE) — 详见 LICENSE 文件。
