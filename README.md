@@ -207,6 +207,8 @@ data/uploads/                  # 视频库（paths.upload_dir，支持子文件�
 - 5 个分析管线用例（并发上限 / checkpoint 续跑 / 提示词变更作废 / 损坏回退 / 乱序完成）
 
 CI（GitHub Actions）在 push / PR 时自动跑同一套测试（Python 3.11 + 3.13）。
+其中 2 个 NLE 用例（FCP DTD 校验 / 剪映草稿读写）依赖本机安装 Final Cut Pro / 剪映 Pro，
+缺失时自动跳过——CI（Linux）显示 38 passed + 2 skipped，本机 Mac 全量 40 个。
 
 ## 目录结构
 

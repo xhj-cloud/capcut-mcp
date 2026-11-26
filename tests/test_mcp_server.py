@@ -21,6 +21,20 @@ import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import get_default_environment, stdio_client
 
+from mcp_server.fcp_xml import find_fcpxml_dtd
+from mcp_server.jianying import find_dylib
+
+# 两个 NLE 用例依赖本机安装的 NLE app（macOS）；缺失时自动跳过（如 CI Linux runner），
+# 装了 app 的机器（本机 Mac）照常全量执行。
+needs_fcp_dtd = pytest.mark.skipif(
+    find_fcpxml_dtd("1.14") is None,
+    reason="需要 FCP 应用包内的 FCPXML DTD v1.14（Final Cut Pro 已安装）",
+)
+needs_jianying = pytest.mark.skipif(
+    find_dylib() is None,
+    reason="需要剪映 Pro（libvideoeditor.dylib）或 JY_DYLIB 环境变量",
+)
+
 ROOT = Path(__file__).resolve().parent.parent
 PYTHON = sys.executable  # 测试跑在 .venv 里，用同一个解释器起服务器
 SERVER_PY = ROOT / "server.py"  # 顶层入口（任意 cwd 可启动，与客户端配置一致）
@@ -308,6 +322,7 @@ def test_fcp_list_libraries_empty_root(mcp_env, tmp_path):
     assert d["libraries"] == []
 
 
+@needs_fcp_dtd
 def test_fcp_generate_dry_run_and_read(mcp_env, sample_video):
     """fcp_generate_project dry_run 产出 DTD 合规 FCPXML；fcp_read_project 能回读。"""
 
@@ -343,6 +358,7 @@ def test_fcp_generate_dry_run_and_read(mcp_env, sample_video):
     assert abs(c["timeline_duration_s"] - 4.0) < 0.05
 
 
+@needs_jianying
 def test_capcut_generate_and_read(mcp_env, sample_video, tmp_path_factory):
     """capcut_generate_draft 生成新草稿并登记；capcut_read_draft/list 能回读。"""
     root = tmp_path_factory.mktemp("capcut-root")
