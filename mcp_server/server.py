@@ -617,8 +617,9 @@ async def capcut_generate_draft(
     """【剪映回写核心】把选好的片段生成为新的剪映 Pro 草稿（只产草稿，不渲染视频）。
 
     clips: [{video: 素材文件路径, start: 素材内起点秒, end: 素材内终点秒, name?: 片段名}]
-    按顺序拼成主轨。草稿直接写入剪映草稿目录并登记注册表，打开剪映即可见。
-    注意: 草稿 JSON 为非官方格式，创建后请在剪映中打开验证。
+    按顺序拼成主轨。草稿直接写入剪映草稿目录并登记注册表，打开剪映即可见
+    （草稿加密文件由剪映 app 自带的加密器重新加密）。
+    素材不在 ~/Movies 时会自动复制到 ~/Movies/JianYing-AI-素材/（剪映是沙盒应用）。
     cover_image: 可选，封面图路径（会复制为 draft_cover.jpg）。
     """
     from mcp_server.library import resolve_video

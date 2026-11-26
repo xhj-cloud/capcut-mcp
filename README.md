@@ -79,9 +79,9 @@ python3 -m venv .venv
 | `fcp_list_libraries` | 磁盘扫描 Final Cut Pro 库（.fcpbundle），列出事件/项目 | 不依赖 FCP 运行、无授权要求 |
 | `fcp_read_project` | 解析 FCP 导出的 FCPXML → 归一化时间线（素材 + in/out + 位置） | FCP 里 文件→导出→XML |
 | `fcp_generate_project` | 片段列表 → FCPXML（官方 DTD 本地校验）→ Launch Services 推送 → 磁盘验证 | `dry_run=true` 只出 XML；`copy_assets` 控制素材是否入库 |
-| `capcut_list_drafts` | 列出剪映 Pro 草稿（时长/轨道/片段数） | 新/老格式自动识别 |
-| `capcut_read_draft` | 读剪映草稿 → 归一化时间线（与 FCP 输出结构一致） | 时间单位自动换算为秒 |
-| `capcut_generate_draft` | 片段列表 → 新草稿（写入草稿目录 + 登记注册表） | 草稿 JSON 为非官方格式，以 app 打开为准 |
+| `capcut_list_drafts` | 列出剪映 Pro 草稿（时长/轨道/片段数） | 解密真实内容（可信源），回退明文缓存 |
+| `capcut_read_draft` | 读剪映草稿 → 归一化时间线（与 FCP 输出结构一致） | 优先解密 `draft_info.json`（可信源）；时间换算为秒 |
+| `capcut_generate_draft` | 片段列表 → 新草稿（写入草稿目录 + 登记注册表） | 全克隆 donor + 5 处重新加密；素材不在 `~/Movies` 自动复制；以 app 打开为准 |
 
 推荐 agent 工作流：`video_list`/`video_probe` 看素材 → `video_import` 入库 →
 `video_analyze`（长视频先小 `max_frames` 快跑）→ `video_suggest_highlights` →
@@ -91,6 +91,25 @@ NLE 工作流：分析选段后二选一 ——
 `fcp_generate_project`（推送到 Final Cut Pro，素材自动入库）或
 `capcut_generate_draft`（生成剪映 Pro 草稿）；读回已有工程用
 `fcp_read_project` / `capcut_read_draft`，归一化结构一致可互换处理。
+
+#### 剪映草稿加密（实测 app 10.8.0, 2026-11）
+
+剪映 Pro 的草稿是加密的：`draft_info.json`（时间线，可信源）、
+`template-2.tmp`、`Timelines/<uuid>/draft_info.json|template-2.tmp`、
+`draft_meta_info.json`（元数据）共 5 处密文。AES-GCM 密钥内嵌在 app 的
+`libvideoeditor.dylib` 中，不导出。
+
+本项目的做法（`jy_crypto_shim.cpp` + `jianying.py`）：首次使用用 clang++ 编译
+一个 shim（缓存于 `~/.cache/video-analyzer-mcp/`），`dlopen` 剪映 app 自带的
+dylib，直接调用它导出的 `lvve::EncryptUtils::encrypt/decrypt` 成员函数
+（`this` 可传 NULL，Itanium sret 约定）——**加解密全部由 app 自己的代码完成，
+无需知道密钥**。app 升级换钥后需重新验证（`jy_decrypt` 能解出可读 JSON 即可）。
+
+写入策略：全克隆一个真实的空草稿（donor，保留 app 生成的全部结构与附件），
+替换时间线内容后重新加密 5 处文件并登记注册表；素材若不在 `~/Movies`
+（剪映是 macOS 沙盒应用，仅 `~/Movies` 全可读）会自动复制到
+`~/Movies/JianYing-AI-素材/`。片段 timerange 必须用 `{start, duration}`
+（写 `{start, end}` 会被 app 回退成 1 帧）。
 
 ### 启动与接入
 
@@ -168,8 +187,9 @@ mcp_server/            # MCP 服务器实现
   library.py           # 视频库共享工具（解析/导入/防覆盖输出）
   fcp_xml.py           # FCPXML 构建/解析 + 官方 DTD 本地校验
   fcp_live.py          # FCP 推送（Launch Services）+ 库磁盘扫描
-  jianying.py          # 剪映 Pro 草稿读写（新/老格式）
-  jianying_template.json # 新格式空草稿骨架（app 10.8 实测结构）
+  jianying.py          # 剪映 Pro 草稿读写（加密/解密 + 全克隆 donor 写入）
+  jy_crypto_shim.cpp   # 加解密 shim（dlopen 剪映 dylib 调 EncryptUtils）
+  jianying_template.json # 新格式空草稿骨架（app 10.8 实测结构，无 donor 时回退）
   __main__.py          # python -m mcp_server（需在项目根启动）
 frontend/              # 静态前端（index.html + css + js）
 tests/                 # Web 端 18 例 + MCP 端到端 17 例
