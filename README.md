@@ -56,7 +56,9 @@ python3 -m venv .venv
 
 把「VLM 逐帧理解 → 高光选片 → ffmpeg 导出」暴露成 MCP 工具，供任意 MCP 客户端接入。
 
-### 工具列表（9 个）
+### 工具列表（15 个）
+
+**视频分析**：
 
 | 工具 | 作用 | 依赖 LM Studio |
 |---|---|---|
@@ -70,9 +72,25 @@ python3 -m venv .venv
 | `video_clip_preview` | 从剪辑抽一帧返回**图片**，供 agent 目检成片 | 否 |
 | `ai_backend_check` | 诊断 LM Studio 连接 + 视觉模型能力 | — |
 
+**NLE 工程读写**（AI 剪辑只产出工程文件，不渲染最终视频）：
+
+| 工具 | 作用 | 说明 |
+|---|---|---|
+| `fcp_list_libraries` | 磁盘扫描 Final Cut Pro 库（.fcpbundle），列出事件/项目 | 不依赖 FCP 运行、无授权要求 |
+| `fcp_read_project` | 解析 FCP 导出的 FCPXML → 归一化时间线（素材 + in/out + 位置） | FCP 里 文件→导出→XML |
+| `fcp_generate_project` | 片段列表 → FCPXML（官方 DTD 本地校验）→ Launch Services 推送 → 磁盘验证 | `dry_run=true` 只出 XML；`copy_assets` 控制素材是否入库 |
+| `capcut_list_drafts` | 列出剪映 Pro 草稿（时长/轨道/片段数） | 新/老格式自动识别 |
+| `capcut_read_draft` | 读剪映草稿 → 归一化时间线（与 FCP 输出结构一致） | 时间单位自动换算为秒 |
+| `capcut_generate_draft` | 片段列表 → 新草稿（写入草稿目录 + 登记注册表） | 草稿 JSON 为非官方格式，以 app 打开为准 |
+
 推荐 agent 工作流：`video_list`/`video_probe` 看素材 → `video_import` 入库 →
 `video_analyze`（长视频先小 `max_frames` 快跑）→ `video_suggest_highlights` →
 `video_cut` → `video_clip_preview` 目检。
+
+NLE 工作流：分析选段后二选一 ——
+`fcp_generate_project`（推送到 Final Cut Pro，素材自动入库）或
+`capcut_generate_draft`（生成剪映 Pro 草稿）；读回已有工程用
+`fcp_read_project` / `capcut_read_draft`，归一化结构一致可互换处理。
 
 ### 启动与接入
 
@@ -146,9 +164,13 @@ backend/               # FastAPI Web 应用
                        # video_editor(ffmpeg剪辑) / report_generator
 server.py              # MCP 服务器入口（stdio，任意 cwd 可启动）
 mcp_server/            # MCP 服务器实现
-  server.py            # 9 个 MCP 工具
+  server.py            # 15 个 MCP 工具（9 视频分析 + 6 NLE 工程读写）
   library.py           # 视频库共享工具（解析/导入/防覆盖输出）
+  fcp_xml.py           # FCPXML 构建/解析 + 官方 DTD 本地校验
+  fcp_live.py          # FCP 推送（Launch Services）+ 库磁盘扫描
+  jianying.py          # 剪映 Pro 草稿读写（新/老格式）
+  jianying_template.json # 新格式空草稿骨架（app 10.8 实测结构）
   __main__.py          # python -m mcp_server（需在项目根启动）
 frontend/              # 静态前端（index.html + css + js）
-tests/                 # Web 端 18 例 + MCP 端到端 12 例
+tests/                 # Web 端 18 例 + MCP 端到端 17 例
 ```

@@ -277,3 +277,134 @@ def test_probe_unknown_video(mcp_env):
     result = _run(_with_session(go, mcp_env))
     assert result.isError
     assert "找不到视频" in str(result.content)
+
+
+# ======================================================================
+# NLE 工程读写工具（FCP + 剪映）
+# ======================================================================
+
+def test_list_tools_includes_nle(mcp_env):
+    async def go(session):
+        tools = await session.list_tools()
+        return {t.name for t in tools.tools}
+
+    names = _run(_with_session(go, mcp_env))
+    expected = {
+        "fcp_list_libraries", "fcp_read_project", "fcp_generate_project",
+        "capcut_list_drafts", "capcut_read_draft", "capcut_generate_draft",
+    }
+    assert expected <= names, f"缺少工具: {expected - names}"
+
+
+def test_fcp_list_libraries_empty_root(mcp_env, tmp_path):
+    """fcp_list_libraries 扫空目录 → 空列表（不依赖 FCP 运行）。"""
+    empty = tmp_path / "libs"
+    empty.mkdir()
+
+    async def go(session):
+        return await session.call_tool("fcp_list_libraries", {"roots": [str(empty)]})
+
+    d = _text_payload(_run(_with_session(go, mcp_env)))
+    assert d["libraries"] == []
+
+
+def test_fcp_generate_dry_run_and_read(mcp_env, sample_video):
+    """fcp_generate_project dry_run 产出 DTD 合规 FCPXML；fcp_read_project 能回读。"""
+
+    async def go(session):
+        gen = await session.call_tool("fcp_generate_project", {
+            "clips": [{"video": str(sample_video), "start": 1.0, "end": 5.0,
+                       "name": "高光片段"}],
+            "project_name": "e2e测试工程",
+            "event_name": "e2e测试事件",
+            "dry_run": True,
+        })
+        return gen
+
+    gen = _text_payload(_run(_with_session(go, mcp_env)))
+    assert gen["ok"], gen
+    assert gen["dry_run"] is True
+    assert gen["dtd_validation"] == "ok"
+    assert gen["clips_placed"] == 1
+    assert abs(gen["timeline_duration_s"] - 4.0) < 0.05
+    xml_path = gen["fcpxml"]
+    assert Path(xml_path).is_file()
+
+    async def go2(session):
+        return await session.call_tool("fcp_read_project", {"xml_path": xml_path})
+
+    rd = _text_payload(_run(_with_session(go2, mcp_env)))
+    assert rd["project"] == "e2e测试工程"
+    assert rd["event"] == "e2e测试事件"
+    assert len(rd["clips"]) == 1
+    c = rd["clips"][0]
+    assert c["media_path"].endswith("sample.mp4")
+    assert abs(c["source_in_s"] - 1.0) < 0.05
+    assert abs(c["timeline_duration_s"] - 4.0) < 0.05
+
+
+def test_capcut_generate_and_read(mcp_env, sample_video, tmp_path_factory):
+    """capcut_generate_draft 生成新草稿并登记；capcut_read_draft/list 能回读。"""
+    root = tmp_path_factory.mktemp("capcut-root")
+    (root / "root_meta_info.json").write_text(
+        '{"all_draft_store": []}', encoding="utf-8")
+    env = dict(mcp_env)
+    env["CAPCUT_DRAFTS_ROOT"] = str(root)
+
+    async def go(session):
+        gen = await session.call_tool("capcut_generate_draft", {
+            "name": "e2e剪映草稿",
+            "clips": [{"video": str(sample_video), "start": 2.0, "end": 6.0,
+                       "name": "高光"}],
+            "fps": 30, "width": 320, "height": 240,
+        })
+        return gen
+
+    gen = _text_payload(_run(_with_session(go, env)))
+    assert gen["ok"], gen
+    assert gen["clips_placed"] == 1
+    assert abs(gen["duration_s"] - 4.0) < 0.05
+    assert gen["registered"] is True
+    draft_dir = Path(gen["draft_path"])
+    assert (draft_dir / "Timelines" / "project.json").is_file()
+    meta = json.loads((root / "root_meta_info.json").read_text(encoding="utf-8"))
+    assert any(e["draft_name"] == "e2e剪映草稿"
+               for e in meta["all_draft_store"])
+
+    async def go2(session):
+        rd = await session.call_tool("capcut_read_draft",
+                                     {"draft": "e2e剪映草稿"})
+        ls = await session.call_tool("capcut_list_drafts", {})
+        return rd, ls
+
+    rd, ls = _run(_with_session(go2, env))
+    rd = _text_payload(rd)
+    assert rd["format"] == "new"
+    assert abs(rd["duration_s"] - 4.0) < 0.05
+    assert len(rd["clips"]) == 1
+    c = rd["clips"][0]
+    assert c["media_path"].endswith("sample.mp4")
+    assert abs(c["source_in_s"] - 2.0) < 0.001
+    assert abs(c["timeline_start_s"]) < 0.001
+    ls = _text_payload(ls)
+    assert len(ls["drafts"]) == 1
+    assert ls["drafts"][0]["name"] == "e2e剪映草稿"
+
+
+def test_nle_generate_rejects_missing_media(mcp_env, tmp_path):
+    """两个生成工具对不存在的素材都要明确报错。"""
+
+    async def go(session):
+        r1 = await session.call_tool("fcp_generate_project", {
+            "clips": [{"video": str(tmp_path / "nope.mp4"), "start": 0, "end": 1}],
+            "project_name": "x", "dry_run": True,
+        })
+        r2 = await session.call_tool("capcut_generate_draft", {
+            "name": "x",
+            "clips": [{"video": str(tmp_path / "nope.mp4"), "start": 0, "end": 1}],
+        })
+        return r1, r2
+
+    r1, r2 = _run(_with_session(go, mcp_env))
+    assert r1.isError or "ok" in str(r1.content) and '"ok": false' in str(r1.content)
+    assert r2.isError or '"ok": false' in str(r2.content)

@@ -46,6 +46,18 @@ class ClipRange(BaseModel):
     title: str = "片段"
 
 
+class NleClip(BaseModel):
+    """NLE 工程片段: 素材文件 + 素材内截取范围（秒）。
+
+    video 可以是素材文件路径或视频库中的 video_id（按 stem 解析）。
+    start/end 缺省为素材开头/结尾。
+    """
+    video: str
+    start: float = 0
+    end: float = 0
+    name: str = ""
+
+
 def _analyzer() -> AIAnalyzer:
     return AIAnalyzer(
         base_url=config.lm_studio.base_url,
@@ -435,3 +447,221 @@ async def ai_backend_check() -> dict:
         result["error"] = conn.get("error")
         result["hint"] = "启动 LM Studio 并加载视觉多模态模型（如 LLaVA / Qwen2-VL），Server 端口 1234。"
     return result
+
+
+# ======================================================================
+# NLE 工程读写：AI 剪辑只产出工程文件，不渲染最终视频
+# ======================================================================
+
+from mcp_server import fcp_xml, fcp_live, jianying  # noqa: E402
+
+
+def _parse_resolution(res: str | None) -> tuple[int, int]:
+    """'1920x1080' → (1920, 1080)；解析失败回退默认 1080p。"""
+    if res and "x" in res:
+        try:
+            w, h = res.lower().split("x", 1)
+            return int(w), int(h)
+        except ValueError:
+            pass
+    return 1920, 1080
+
+
+@mcp.tool()
+async def fcp_list_libraries(roots: list[str] = []) -> dict:
+    """扫描磁盘上的 Final Cut Pro 库（.fcpbundle），列出事件与项目。
+
+    不依赖 FCP 运行、不需要任何授权。roots 缺省扫 ~/Movies、~/Desktop、~/Documents。
+    """
+    return {"libraries": fcp_live.list_fcp_libraries(roots or None)}
+
+
+@mcp.tool()
+async def fcp_read_project(xml_path: str) -> dict:
+    """解析 FCP 导出的 FCPXML 工程文件 → 归一化时间线。
+
+    用法: 在 FCP 里 文件→导出→XML，然后传该 .fcpxml 路径。
+    返回 clips: 每个片段的素材路径 + 源 in/out + 时间线位置（秒）。
+    可与 video_suggest_highlights 组合: 读工程拿素材 → 分析 → 重新生成。
+    """
+    from mcp_server.fcp_xml import parse_fcpxml
+    return parse_fcpxml(xml_path)
+
+
+@mcp.tool()
+async def fcp_generate_project(
+    clips: list[NleClip],
+    project_name: str,
+    event_name: str = "AI 自动剪辑",
+    library_path: str = "",
+    fps: float = 0,
+    width: int = 0,
+    height: int = 0,
+    copy_assets: bool = True,
+    dry_run: bool = False,
+    wait_timeout: float = 90,
+) -> dict:
+    """【FCP 回写核心】把选好的片段生成为 Final Cut Pro 工程（只产工程，不渲染视频）。
+
+    clips: [{video: 素材文件路径, start: 素材内起点秒, end: 素材内终点秒, name?: 片段名}]
+    按给定顺序拼成一条时间线。fps/width/height 缺省从第一个素材 ffprobe 探测。
+    library_path: 目标库路径（如 ~/Movies/AI剪辑.fcpbundle；不存在则 FCP 自动创建）。
+    copy_assets: true=FCP 把素材复制进库（默认，源文件可移动）；false=原地链接。
+    dry_run: true 只生成 FCPXML 文件不推送。
+    推送走 Launch Services（open -b com.apple.FinalCutApp），导入后轮询磁盘验证。
+    """
+    from mcp_server.fcp_xml import FcpxmlBuilder, validate_fcpxml
+    from mcp_server.fcp_live import fcp_available, push_fcpxml
+    from mcp_server.library import resolve_video
+    import tempfile
+
+    ok, why = fcp_available()
+    if not ok and not dry_run:
+        return {"ok": False, "error": why}
+
+    # 第一个素材探测画布参数
+    probe = None
+    for c in clips:
+        v = resolve_video(c.video)
+        if v is not None:
+            probe = v
+            break
+    if probe is None:
+        return {"ok": False, "error": f"找不到素材: {clips[0].video if clips else ''}"}
+    info = library.probe_video(probe)
+    fps = fps or info.get("fps") or 25
+    if width == 0 or height == 0:
+        w, h = _parse_resolution(info.get("resolution"))
+        width = width or w
+        height = height or h
+
+    b = FcpxmlBuilder(fps=fps, width=width, height=height)
+    offset = 0.0
+    placed = []
+    for c in clips:
+        v = resolve_video(c.video)
+        if v is None:
+            return {"ok": False, "error": f"素材不存在: {c.video}"}
+        vinfo = library.probe_video(v)
+        dur_media = vinfo.get("duration_seconds") or 0
+        start = max(0.0, c.start or 0)
+        end = c.end or dur_media
+        if end > dur_media + 0.5:
+            end = dur_media
+        if end <= start:
+            return {"ok": False,
+                    "error": f"片段 {c.name or v.name}: start={start} >= end={end}"}
+        aid = b.add_asset(v, duration=dur_media)
+        b.add_clip(aid, offset=offset, start=start, duration=end - start,
+                   name=c.name or v.name)
+        placed.append({"name": c.name or v.name, "media": str(v),
+                       "in": start, "out": end, "at": offset})
+        offset += end - start
+    if not placed:
+        return {"ok": False, "error": "clips 为空"}
+
+    xml = b.build(event_name=event_name, project_name=project_name,
+                  library_location=library_path or None, copy_assets=copy_assets)
+    ok_v, vmsg = validate_fcpxml(xml)
+    if not ok_v:
+        return {"ok": False, "error": f"FCPXML 未通过官方 DTD 校验:\n{vmsg}"}
+
+    out_dir = Path(tempfile.gettempdir()) / "video-analyzer-fcp"
+    out_dir.mkdir(exist_ok=True)
+    fcpxml_path = out_dir / f"{project_name}.fcpxml"
+    fcpxml_path.write_text(xml, encoding="utf-8")
+    result = {"ok": True, "fcpxml": str(fcpxml_path),
+              "dtd_validation": vmsg, "clips_placed": len(placed),
+              "timeline_duration_s": round(offset, 3), "clips": placed}
+    if dry_run:
+        result["dry_run"] = True
+        return result
+
+    push = fcp_live.push_fcpxml(fcpxml_path, wait_timeout=wait_timeout)
+    result["push"] = push
+    result["ok"] = push.get("verified", False)
+    if push.get("verified"):
+        result["library"] = push.get("library")
+        result["hint"] = f"已导入 FCP: 库 {push.get('library')} / 事件 {event_name} / 工程 {project_name}"
+    else:
+        result["hint"] = push.get("reason", "导入未确认")
+    return result
+
+
+@mcp.tool()
+async def capcut_list_drafts() -> dict:
+    """列出本机剪映 Pro 的草稿（~/Movies/JianyingPro），含时长/轨道/片段数。"""
+    return {"drafts": jianying.list_drafts()}
+
+
+@mcp.tool()
+async def capcut_read_draft(draft: str) -> dict:
+    """读取剪映草稿（名称或路径）→ 归一化时间线。
+
+    返回 clips: 每个片段的素材路径 + 源 in/out + 时间线位置（秒）。
+    与 fcp_read_project 输出结构一致，AI 可统一处理两种 NLE。
+    """
+    from mcp_server.jianying import read_draft
+    return read_draft(draft)
+
+
+@mcp.tool()
+async def capcut_generate_draft(
+    name: str,
+    clips: list[NleClip],
+    fps: float = 30,
+    width: int = 1920,
+    height: int = 1080,
+    cover_image: str = "",
+) -> dict:
+    """【剪映回写核心】把选好的片段生成为新的剪映 Pro 草稿（只产草稿，不渲染视频）。
+
+    clips: [{video: 素材文件路径, start: 素材内起点秒, end: 素材内终点秒, name?: 片段名}]
+    按顺序拼成主轨。草稿直接写入剪映草稿目录并登记注册表，打开剪映即可见。
+    注意: 草稿 JSON 为非官方格式，创建后请在剪映中打开验证。
+    cover_image: 可选，封面图路径（会复制为 draft_cover.jpg）。
+    """
+    from mcp_server.library import resolve_video
+    import tempfile
+
+    norm = []
+    for c in clips:
+        v = resolve_video(c.video)
+        if v is None:
+            return {"ok": False, "error": f"素材不存在: {c.video}"}
+        vinfo = library.probe_video(v)
+        dur_media = vinfo.get("duration_seconds") or 0
+        start = max(0.0, c.start or 0)
+        end = c.end or dur_media
+        if end > dur_media + 0.5:
+            end = dur_media
+        if end <= start:
+            return {"ok": False,
+                    "error": f"片段 {c.name or v.name}: start={start} >= end={end}"}
+        norm.append({"media_path": str(v), "in_s": start, "out_s": end,
+                     "media_duration_s": dur_media})
+    if not norm:
+        return {"ok": False, "error": "clips 为空"}
+
+    cover = None
+    if not cover_image:
+        first = norm[0]["media_path"]
+        cover = Path(tempfile.gettempdir()) / f"capcut_cover_{Path(first).stem}.jpg"
+        import subprocess
+        r = subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-ss", str(norm[0]["in_s"] + 0.1),
+             "-i", first, "-frames:v", "1", "-vf", "scale=640:-2", str(cover)],
+            capture_output=True, text=True, timeout=60)
+        if r.returncode == 0:
+            cover = str(cover)
+        else:
+            cover = None
+    elif Path(cover_image).is_file():
+        cover = cover_image
+
+    from mcp_server.jianying import generate_draft
+    r = generate_draft(name=name, clips=norm, fps=fps, width=width,
+                       height=height, cover_image=cover)
+    r["ok"] = True
+    r["hint"] = f"草稿已生成: {r['draft_path']}（打开剪映 Pro 查看；草稿 JSON 为非官方格式，请以 app 打开为准）"
+    return r
