@@ -1,0 +1,36 @@
+[Unit]
+Description=Video AI Analyzer - 视频内容智能分析服务
+After=network.target network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=xhj
+Group=xhj
+
+# 工作目录 - 请根据实际路径修改
+WorkingDirectory=/home/xhj/桌面/video-analyzer
+
+# 使用 venv 中的 Python 运行
+ExecStart=/home/xhj/桌面/video-analyzer/venv/bin/uvicorn backend.main:app --host 0.0.0.0 --port 5000 --workers 2
+
+# 环境变量
+Environment=PATH=/home/xhj/桌面/video-analyzer/venv/bin:/usr/local/bin:/usr/bin:/bin
+Environment=VIDEO_ANALYZER_CONFIG=/home/xhj/桌面/video-analyzer/config.yaml
+Environment=PYTHONUNBUFFERED=1
+
+# 崩溃自动重启
+Restart=always
+RestartSec=10
+
+# 日志
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=video-analyzer
+
+# 安全限制
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

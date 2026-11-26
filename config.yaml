@@ -1,0 +1,21 @@
+# Video Analyzer 配置文件
+# 修改后重启服务: sudo systemctl restart video-analyzer
+
+server:
+  host: "0.0.0.0"       # 监听所有网络接口，允许局域网访问
+  port: 5000
+
+lm_studio:
+  base_url: "http://localhost:1234/v1"   # LM Studio 默认 API 地址
+  api_key: "lm-studio"                    # LM Studio 不需要真实 key
+  model: "gemma-4-e4b-it"                # LM Studio 中加载的模型名称
+  timeout: 120                            # 单次请求超时(秒)
+
+analysis:
+  frame_interval: 1        # 每隔多少秒取一帧(默认1秒)
+  max_frames: 600          # 单次分析最大帧数(安全限制，约10分钟视频)
+  batch_size: 1            # 每次发多少帧给 AI(1=逐帧分析)
+  resize_frame_to: 1024    # 帧图片最大边长(像素)，减少传输量
+
+paths:
+  upload_dir: "./data/uploads"  # 视频上传目录

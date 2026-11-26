@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Video AI Analyzer</title>
+    <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<div class="app-container">
+    <aside class="sidebar">
+        <div class="logo"><h1>🎬 Video AI</h1></div>
+        <nav class="nav-menu">
+            <button class="nav-btn active" data-view="videos">📁 视频</button>
+            <button class="nav-btn" data-view="upload">📤 上传</button>
+        </nav>
+        <div class="folder-section">
+            <div class="folder-header"><span>📂 分类</span><button id="new-folder-btn" class="btn-icon">＋</button></div>
+            <ul id="folder-list" class="folder-list"></ul>
+        </div>
+        <div class="sidebar-footer"><div id="server-status" class="status-indicator"><span class="dot"></span><span class="status-text"></span></div></div>
+    </aside>
+
+    <main class="main-content">
+        <!-- 视频列表 -->
+        <section id="view-videos" class="view active">
+            <div class="view-header">
+                <h2 id="view-title">全部视频</h2>
+                <div class="header-actions">
+                    <input type="text" id="search-input" placeholder="搜索..." class="search-input">
+                    <button id="refresh-btn" class="btn btn-secondary">🔄</button>
+                    <button id="upload-trigger-btn" class="btn btn-primary">📤 上传</button>
+                </div>
+            </div>
+            <div id="video-grid" class="video-grid"></div>
+        </section>
+
+        <!-- 上传 -->
+        <section id="view-upload" class="view">
+            <div class="view-header"><h2>上传视频</h2></div>
+            <div class="upload-folder-select">
+                <label>目标文件夹：</label>
+                <select id="upload-folder-select"><option value="">(根目录)</option></select>
+                <button id="upload-create-folder-btn" class="btn btn-secondary btn-sm">＋ 新建</button>
+            </div>
+            <div class="upload-area" id="upload-area">
+                <div class="upload-icon">📤</div>
+                <p>拖拽视频到此处或点击选择</p>
+                <p class="upload-hint">支持 MP4、MKV、AVI、MOV、WebM</p>
+                <input type="file" id="file-input" accept="video/*" hidden>
+                <input type="file" id="folder-input" webkitdirectory hidden>
+                <button id="select-file-btn" class="btn btn-primary">选择文件</button>
+                <button id="select-folder-btn" class="btn btn-secondary" style="margin-left:8px;">📂 选择文件夹</button>
+            </div>
+            <div class="batch-import" style="margin-top:20px;">
+                <div class="batch-import-item">
+                    <h4>🖥 服务器路径导入</h4>
+                    <div style="display:flex;gap:8px;"><input type="text" id="server-path-input" placeholder="/path/to/videos" class="search-input" style="flex:1"><button id="server-import-btn" class="btn btn-secondary">导入</button></div>
+                </div>
+            </div>
+            <div id="upload-progress" class="upload-progress hidden"><div class="progress-bar"><div class="progress-fill" id="upload-progress-fill"></div></div><p id="upload-status-text"></p></div>
+        </section>
+
+        <!-- 视频详情弹窗 -->
+        <div id="detail-modal" class="modal hidden">
+            <div class="modal-overlay"></div>
+            <div class="modal-content">
+                <div class="modal-header"><h2 id="detail-title"></h2><button class="modal-close">&times;</button></div>
+                <div class="modal-body" id="detail-body"></div>
+            </div>
+        </div>
+    </main>
+</div>
+<script src="/js/app.js"></script>
+</body>
+</html>

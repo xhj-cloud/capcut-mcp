@@ -1,0 +1,12 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# 运行时数据（上传的视频 / 帧 / 报告 / 剪辑输出）
+data/
+
+# 日志与系统文件
+*.log
+.DS_Store
