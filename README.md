@@ -186,6 +186,23 @@ claude mcp add capcut-mcp \
 # 应静默等待 stdio；另开终端用任意 MCP 客户端连上它
 ```
 
+**DeepSeek Harness（插件形式，含前端面板）**：
+
+独立插件包 `dsh-video-analyzer`（本机在 `~/projects/dsh-video-analyzer`），一次安装同时接入
+MCP 工具 + GUI 侧边栏面板，不污染主仓库：
+
+```bash
+# 插件内 cordis.patch.yml 声明 stdio MCP 服务器（16 个工具，超时 1 小时）
+# index.js 宿主端注册只读状态 API：/api/video-analyzer/library|analysis|clips|drafts|backend
+# client.js 客户端面板「视频分析器」：视频库 / 分析结果 / 剪映草稿 / LM Studio 状态，5s 轮询
+```
+
+- 安装（DSH 插件管理器或 `dsh plugin --profile <name> add file:<插件目录>`），
+  live profile 即时生效；客户端面板需刷新一次 GUI 页面。
+- 面板是只读状态视图；所有操作（分析/选片/出草稿）走会话里的 MCP 工具。
+- 数据源与 MCP 完全同源（`data/uploads` + 剪映草稿目录），项目根可用
+  环境变量 `DSH_VA_PROJECT` 覆盖。
+
 ### 数据布局
 
 ```
