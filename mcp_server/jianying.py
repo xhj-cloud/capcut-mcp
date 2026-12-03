@@ -12,18 +12,24 @@
     <draft>/Timelines/<UUID>/template-2.tmp  加密，同上
     <draft>/draft_meta_info.json             加密，草稿元数据
       （draft_name/draft_id/draft_fold_path/tm_* 时间戳等）
-- 加密 = AES-GCM（Crypto++），密钥内嵌在 app 的 libvideoeditor.dylib 中。
-  本模块通过 jy_crypto_shim.cpp（dlopen 该 dylib 调 lvve::EncryptUtils）
-  完成加解密 —— 不自行实现密钥，app 升级换钥后需重新验证。
+- 加密 = AES-GCM（Crypto++），密钥内嵌在 app 二进制中（macOS:
+  libvideoeditor.dylib / Windows: videoeditor.dll）。加解密统一走
+  mcp_server/jy_crypto.py 的双后端（darwin: dlopen dylib 的 C++ shim；
+  win32: ctypes 调 videoeditor.dll，移植自 aoguai/pyJianYingDraft，
+  Apache-2.0）—— 不自行实现密钥，app 升级换钥后行为自动跟随本机版本。
+- 草稿根目录: macOS ~/Movies/JianyingPro/User Data/Projects/com.lveditor.draft；
+  Windows %LOCALAPPDATA%\\JianyingPro\\User Data\\Projects\\com.lveditor.draft
+  （均可用 CAPCUT_DRAFTS_ROOT 覆盖）
 - 草稿注册表: <root>/root_meta_info.json → all_draft_store[]（明文）
 - 时间单位: 微秒
 
 读取: 优先解密 draft_info.json（可信源），失败回退 template.tmp。
 写入: 全克隆一个真实 donor 草稿（保留 app 生成的全部结构与附件），
-  替换时间线内容 + 用 shim 重新加密 5 处加密文件 + 更新注册表。
+  替换时间线内容 + 重新加密 5 处加密文件 + 更新注册表。
   写入后需在剪映中打开验证（草稿 JSON 为非官方格式，app 升级可能变）。
 
-参考: wqeqwedq/pyJianYingDraft（MIT）的素材/片段字段定义。
+参考: wqeqwedq/pyJianYingDraft（MIT）的素材/片段字段定义；
+Windows 侧 FFI 参考 aoguai/pyJianYingDraft（Apache-2.0）。
 """
 import copy
 import json
@@ -37,7 +43,6 @@ from pathlib import Path
 from typing import Optional
 
 _TEMPLATE_PATH = Path(__file__).parent / "jianying_template.json"
-_SHIM_SRC = Path(__file__).parent / "jy_crypto_shim.cpp"
 
 # 加密文件相对草稿目录的位置（时间线 JSON 的 4 份 + 元数据 1 份）
 _ENCRYPTED_TIMELINE_FILES = [
@@ -51,93 +56,25 @@ _ENCRYPTED_TIMELINE_FILES_TL = [
 
 
 def drafts_root() -> Path:
-    """草稿根目录。可用环境变量 CAPCUT_DRAFTS_ROOT 覆盖（测试/多用户）。"""
+    """草稿根目录（按平台）。可用环境变量 CAPCUT_DRAFTS_ROOT 覆盖（测试/多用户）。"""
     env = os.environ.get("CAPCUT_DRAFTS_ROOT")
     if env:
         return Path(env).expanduser()
+    if sys.platform == "win32":
+        lad = os.environ.get("LOCALAPPDATA")
+        base = Path(lad) if lad else Path.home() / "AppData/Local"
+        return base / "JianyingPro/User Data/Projects/com.lveditor.draft"
     return Path.home() / "Movies/JianyingPro/User Data/Projects/com.lveditor.draft"
 
 
 # ---------------------------------------------------------------- 加解密
-
-def _shim_cache_dir() -> Path:
-    base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
-    p = Path(base) / "video-analyzer-mcp"
-    p.mkdir(parents=True, exist_ok=True)
-    return p
-
-
-def find_dylib() -> Optional[Path]:
-    """定位剪映 app 的 libvideoeditor.dylib。JY_DYLIB 环境变量优先。"""
-    env = os.environ.get("JY_DYLIB")
-    if env:
-        p = Path(env).expanduser()
-        return p if p.is_file() else None
-    import glob
-    hits = glob.glob("/Applications/*[Vv]ideoFusion*.app/Contents/Frameworks/"
-                     "libvideoeditor.dylib")
-    hits += glob.glob(os.path.expanduser("~/Applications/*[Vv]ideoFusion*.app/"
-                                         "Contents/Frameworks/libvideoeditor.dylib"))
-    return Path(hits[0]) if hits else None
-
-
-def _shim_binary() -> Path:
-    """编译（或复用缓存中的）加解密 shim。"""
-    dylib = find_dylib()
-    if dylib is None:
-        raise RuntimeError(
-            "未找到剪映 app（libvideoeditor.dylib）。安装剪映 Pro 或设置 JY_DYLIB。")
-    cache = _shim_cache_dir()
-    bin_path = cache / "jy_crypto_shim"
-    if bin_path.is_file():
-        if bin_path.stat().st_mtime >= _SHIM_SRC.stat().st_mtime:
-            return bin_path
-    # 编译
-    out = subprocess.run(
-        ["clang++", "-std=c++17", "-O1", "-o", str(bin_path.with_suffix(".new")),
-         str(_SHIM_SRC)],
-        capture_output=True, text=True)
-    if out.returncode != 0:
-        raise RuntimeError(f"shim 编译失败: {out.stderr[:500]}")
-    os.replace(str(bin_path.with_suffix(".new")), str(bin_path))
-    return bin_path
-
-
-def _run_shim(mode: str, text: str) -> str:
-    """调用 shim 做 encrypt/decrypt（子进程隔离，崩溃不影响 MCP 服务）。"""
-    shim = _shim_binary()
-    dylib = find_dylib()
-    cache = _shim_cache_dir()
-    inp, outp = cache / ".jy_in.tmp", cache / ".jy_out.tmp"
-    inp.write_text(text, encoding="utf-8")
-    env = dict(os.environ)
-    env["JY_DYLIB"] = str(dylib)
-    # dylib 的依赖库都在 app 的 Frameworks 目录
-    env["DYLD_LIBRARY_PATH"] = str(dylib.parent) + os.pathsep + \
-        env.get("DYLD_LIBRARY_PATH", "")
-    r = subprocess.run([str(shim), mode, str(inp), str(outp)],
-                       capture_output=True, text=True, env=env, timeout=120)
-    try:
-        if r.returncode != 0:
-            raise RuntimeError(f"剪映草稿{'加密' if mode == 'encrypt' else '解密'}失败: "
-                               f"{r.stderr.strip()[:300]}")
-        return outp.read_text(encoding="utf-8")
-    finally:
-        for f in (inp, outp):
-            try:
-                f.unlink()
-            except OSError:
-                pass
-
-
-def jy_encrypt(plain: str) -> str:
-    """用剪映 app 自身的加密器加密草稿 JSON → base64 密文。"""
-    return _run_shim("encrypt", plain)
-
-
-def jy_decrypt(cipher: str) -> str:
-    """解密剪映草稿加密文件 → 明文 JSON 字符串。失败抛 RuntimeError。"""
-    return _run_shim("decrypt", cipher)
+# 实现见 mcp_server/jy_crypto.py（双后端：macOS dylib shim / Windows ctypes FFI）。
+# 以下 re-export 保持旧 import 路径可用（tests 等）。
+from .jy_crypto import (  # noqa: E402
+    JyCryptoError, JyCryptoProcessError,
+    find_dylib, find_videoeditor_dll, crypto_status,
+    jy_encrypt, jy_decrypt,
+)
 
 
 def _try_decrypt_file(p: Path) -> Optional[str]:
@@ -194,17 +131,22 @@ def _load_timeline_data(draft_dir: Path) -> tuple[dict, str]:
 
 
 def media_dir() -> Path:
-    """沙盒可访问的素材目录（app 有 ~/Movies 读写权限）。
+    """沙盒可访问的素材目录（macOS app 有 ~/Movies 读写权限；
+    Windows 无沙盒限制，仅作 CAPCUT_MEDIA_DIR 未设时的落点）。
     可用 CAPCUT_MEDIA_DIR 覆盖。"""
     env = os.environ.get("CAPCUT_MEDIA_DIR")
     if env:
         return Path(env).expanduser()
+    if sys.platform == "win32":
+        return Path.home() / "Videos/JianYing-AI-素材"
     return Path.home() / "Movies/JianYing-AI-素材"
 
 
 def _sandbox_reachable(p: Path) -> bool:
     """剪映 app 是 macOS 沙盒应用：~/Movies 全可读，其他位置的文件
-    只有用户手动挑选过（安全书签）才能读。"""
+    只有用户手动挑选过（安全书签）才能读。Windows 无沙盒，恒可达。"""
+    if sys.platform != "darwin":
+        return True
     try:
         rp = p.resolve()
     except OSError:

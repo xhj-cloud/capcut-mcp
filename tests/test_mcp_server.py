@@ -22,7 +22,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import get_default_environment, stdio_client
 
 from mcp_server.fcp_xml import find_fcpxml_dtd
-from mcp_server.jianying import find_dylib
+from mcp_server.jianying import find_dylib, find_videoeditor_dll
 
 # 两个 NLE 用例依赖本机安装的 NLE app（macOS）；缺失时自动跳过（如 CI Linux runner），
 # 装了 app 的机器（本机 Mac）照常全量执行。
@@ -31,8 +31,9 @@ needs_fcp_dtd = pytest.mark.skipif(
     reason="需要 FCP 应用包内的 FCPXML DTD v1.14（Final Cut Pro 已安装）",
 )
 needs_jianying = pytest.mark.skipif(
-    find_dylib() is None,
-    reason="需要剪映 Pro（libvideoeditor.dylib）或 JY_DYLIB 环境变量",
+    find_dylib() is None and find_videoeditor_dll() is None,
+    reason="需要剪映（macOS: libvideoeditor.dylib 或 JY_DYLIB / "
+           "Windows: videoeditor.dll 或 JY_INSTALL_DIR）",
 )
 
 ROOT = Path(__file__).resolve().parent.parent

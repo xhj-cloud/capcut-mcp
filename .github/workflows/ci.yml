@@ -31,3 +31,30 @@ jobs:
 
       - name: Run tests
         run: python -m pytest tests/ -v
+
+  # Windows 覆盖：10 个视频分析工具全量 e2e（纯 Python+ffmpeg，跨平台），
+  # 剪映 NLE 用例需本机装剪映专业版（runner 无 → 自动跳过），
+  # jy_crypto 的 MSVC std::string 布局/后端选择/CLI 约定在 Windows 上真跑。
+  test-windows:
+    name: pytest (win, py3.11)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Install ffmpeg
+        shell: pwsh
+        run: if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install -y ffmpeg }
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest
+
+      - name: Run tests
+        shell: pwsh
+        run: python -m pytest tests/ -v

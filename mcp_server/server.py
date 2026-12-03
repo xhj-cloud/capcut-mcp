@@ -650,7 +650,8 @@ async def fcp_generate_project(
 
 @mcp.tool()
 async def capcut_list_drafts() -> dict:
-    """列出本机剪映 Pro 的草稿（~/Movies/JianyingPro），含时长/轨道/片段数。"""
+    """列出本机剪映的草稿，含时长/轨道/片段数。
+    macOS: ~/Movies/JianyingPro；Windows: %LOCALAPPDATA%\\JianyingPro（均需已安装剪映）。"""
     return {"drafts": jianying.list_drafts()}
 
 
@@ -679,8 +680,9 @@ async def capcut_generate_draft(
     clips: [{video: 素材文件路径, start: 素材内起点秒, end: 素材内终点秒, name?: 片段名}]
     按顺序拼成主轨。草稿直接写入剪映草稿目录并登记注册表，打开剪映即可见
     （草稿加密文件由剪映 app 自带的加密器重新加密）。
-    素材不在 ~/Movies 时会自动复制到 ~/Movies/JianYing-AI-素材/（剪映是沙盒应用）。
-    cover_image: 可选，封面图路径（会复制为 draft_cover.jpg）。
+    macOS 剪映是沙盒应用：素材不在 ~/Movies 时自动复制到 ~/Movies/JianYing-AI-素材/；
+    Windows 无沙盒限制。需已安装剪映（macOS 剪映 Pro / Windows 剪映专业版，
+    Windows 可设 JY_INSTALL_DIR 指安装目录）。cover_image: 可选封面图路径。
     """
     from mcp_server.library import resolve_video
     import tempfile

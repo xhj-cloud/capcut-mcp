@@ -11,9 +11,9 @@
 > 3. **`capcut_generate_draft` / `fcp_generate_project`** — writes the selection **as an NLE project file**: a JianYing Pro (CapCut Pro) draft, or FCPXML pushed straight into a running Final Cut Pro. No final render, ever.
 >
 > Notable points:
-> - First public read/write of the **encrypted macOS JianYing Pro** draft format — no key extraction: the app's own `libvideoeditor.dylib` does the AES-GCM work via `dlopen` (see [below](#剪映草稿加密实测-app-1080-2026-11)).
+> - First public read/write of the **encrypted JianYing Pro** draft format on both platforms — no key extraction: the app's own `libvideoeditor.dylib` (macOS, via `dlopen`) / `videoeditor.dll` (Windows, via ctypes) does the AES-GCM work (see [below](#剪映草稿加密macos--windows实测-app-1080-2026-11)).
 > - Dual-NLE output with a **normalized timeline structure** (JianYing ↔ FCP results are interchangeable).
-> - 16 MCP tools, 46 tests, zero cloud dependencies (pure-ffmpeg tools — incl. `video_show_frames` — work with LM Studio off).
+> - 16 MCP tools, 57 tests (macOS + Linux + Windows CI), zero cloud dependencies (pure-ffmpeg tools — incl. `video_show_frames` — work with LM Studio off).
 > - Frame analysis runs **concurrently** (configurable) and **resumes from checkpoint** after an interruption.
 >
 > Quick start (macOS): install deps → load a vision model in LM Studio → point your MCP client at `server.py` (config in [启动与接入](#启动与接入)).
@@ -50,8 +50,10 @@
 - ffmpeg / ffprobe 在 PATH 中（`brew install ffmpeg`）
 - LM Studio（或任何 OpenAI 兼容端点），加载一个**视觉多模态模型**（如 LLaVA、Qwen2-VL）
   - AI 分析/选片功能依赖它；probe/import/cut/NLE 工程生成等纯 ffmpeg 功能不依赖
-- 剪映 Pro（macOS，`capcut_*` 工具需要；首次写入会自动编译一个加解密 shim，需 clang++）
-- Final Cut Pro（`fcp_*` 推送工具需要；`fcp_read_project` 只需 XML 文件）
+- 剪映（`capcut_*` 工具需要）：macOS 剪映 Pro（首次使用自动编译加解密 shim，需 clang++）/
+  Windows 剪映专业版（ctypes 直调其 `videoeditor.dll`，纯标准库，无编译步骤；
+  多版本共存时可用 `JY_INSTALL_DIR` 指安装目录）
+- Final Cut Pro（`fcp_*` 推送工具需要；`fcp_read_project` 只需 XML 文件；FCP 为 Mac 独占产品，Windows 上 3 个 `fcp_*` 工具不可用）
 
 ```bash
 python3 -m venv .venv
@@ -128,23 +130,34 @@ NLE 工作流：分析选段后二选一 ——
 `capcut_generate_draft`（生成剪映 Pro 草稿）；读回已有工程用
 `fcp_read_project` / `capcut_read_draft`，归一化结构一致可互换处理。
 
-### 剪映草稿加密（实测 app 10.8.0, 2026-11）
+### 剪映草稿加密（macOS + Windows，实测 app 10.8.0, 2026-11）
 
-剪映 Pro（macOS）的草稿是加密的：`draft_info.json`（时间线，可信源）、
+剪映的草稿是加密的（两平台同一格式）：`draft_info.json`（时间线，可信源）、
 `template-2.tmp`、`Timelines/<uuid>/draft_info.json|template-2.tmp`、
-`draft_meta_info.json`（元数据）共 5 处密文。AES-GCM 密钥内嵌在 app 的
-`libvideoeditor.dylib` 中，不导出。
+`draft_meta_info.json`（元数据）共 5 处密文。AES-GCM 密钥内嵌在 app 二进制中
+（macOS: `libvideoeditor.dylib` / Windows: `videoeditor.dll`），不导出。
 
-本项目的做法（`jy_crypto_shim.cpp` + `jianying.py`）：首次使用用 clang++ 编译
-一个 shim（缓存于 `~/.cache/video-analyzer-mcp/`），`dlopen` 剪映 app 自带的
-dylib，直接调用它导出的 `lvve::EncryptUtils::encrypt/decrypt` 成员函数
-（`this` 可传 NULL，Itanium sret 约定）——**加解密全部由 app 自己的代码完成，
-无需知道密钥**。app 升级换钥后需重新验证（`jy_decrypt` 能解出可读 JSON 即可）。
+本项目的做法（`mcp_server/jy_crypto.py` 双后端，自动选择）——
+**两个平台都让 app 自己的代码做加解密，无需知道密钥**：
+
+| 平台 | 后端 | 机制 |
+|---|---|---|
+| macOS | `dylib` | 首次用 clang++ 编译 shim（缓存 `~/.cache/video-analyzer-mcp/`），`dlopen` app 自带 dylib，调 `lvve::EncryptUtils::encrypt/decrypt`（`this` 可传 NULL，Itanium sret 约定） |
+| Windows | `dll` | ctypes 直调安装目录的 `videoeditor.dll`（FFI 移植自 [aoguai/pyJianYingDraft](https://github.com/aoguai/pyJianYingDraft)（Apache-2.0）：MSVC 符号名 + 32 字节 MSVC `std::string` 布局），纯标准库零编译 |
+
+两个后端都在**隔离子进程**中执行实际调用（DLL/dylib 崩溃不带走 MCP 服务）；
+Windows 后端加密后默认做回环自检（`JY_NO_ROUNDTRIP=1` 关闭）。
+因为密钥始终由本机安装的 app 持有，**app 升级换钥时行为自动跟随**，
+只有导出符号变化才需要适配（`jy_decrypt` 能解出可读 JSON 即验证通过）。
+
+草稿根目录：macOS `~/Movies/JianyingPro/User Data/Projects/com.lveditor.draft` /
+Windows `%LOCALAPPDATA%\JianyingPro\User Data\Projects\com.lveditor.draft`
+（均可用 `CAPCUT_DRAFTS_ROOT` 覆盖）。
 
 写入策略：全克隆一个真实的空草稿（donor，保留 app 生成的全部结构与附件），
-替换时间线内容后重新加密 5 处文件并登记注册表；素材若不在 `~/Movies`
-（剪映是 macOS 沙盒应用，仅 `~/Movies` 全可读）会自动复制到
-`~/Movies/JianYing-AI-素材/`。片段 timerange 必须用 `{start, duration}`
+替换时间线内容后重新加密 5 处文件并登记注册表；macOS 剪映是沙盒应用（仅
+`~/Movies` 全可读），素材不在其下会自动复制到 `~/Movies/JianYing-AI-素材/`
+（Windows 无沙盒限制）。片段 timerange 必须用 `{start, duration}`
 （写 `{start, end}` 会被 app 回退成 1 帧）。
 
 ### 启动与接入
@@ -228,10 +241,13 @@ data/uploads/                  # 视频库（paths.upload_dir，支持子文件�
 - 18 个 MCP 端到端用例（真实 stdio 子进程 + 官方 MCP client；ffmpeg 现场生成测试视频）
 - 5 个分析管线用例（并发上限 / checkpoint 续跑 / 提示词变更作废 / 损坏回退 / 乱序完成）
 - 5 个选片用例（单级直选 / 分级两级汇总 / 块失败回退 / 分块不变量 / 自定义提示词）
+- 11 个加解密用例（MSVC std::string 布局 / 后端选择 / CLI 约定 / dylib·dll 往返）
 
-CI（GitHub Actions）在 push / PR 时自动跑同一套测试（Python 3.11 + 3.13）。
-其中 2 个 NLE 用例（FCP DTD 校验 / 剪映草稿读写）依赖本机安装 Final Cut Pro / 剪映 Pro，
-缺失时自动跳过——CI（Linux）显示 44 passed + 2 skipped，本机 Mac 全量 46 个。
+CI（GitHub Actions）在 push / PR 时自动跑同一套测试：Linux（Python 3.11 + 3.13）
++ Windows（Python 3.11）。其中 4 个 NLE 用例（FCP DTD 校验 / 剪映草稿读写 e2e /
+剪映 dll 往返×2）依赖本机安装 Final Cut Pro / 剪映，缺失时自动跳过——
+CI（Linux）44 passed + 2 skipped，CI（Windows）53 passed + 4 skipped，
+装了剪映/FCP 的 Mac 本机全量 57 个（55 passed + 2 个 Windows 专属跳过）。
 
 ## 目录结构
 
@@ -249,12 +265,13 @@ mcp_server/            # MCP 服务器实现
   library.py           # 视频库共享工具（解析/导入/防覆盖输出）
   fcp_xml.py           # FCPXML 构建/解析 + 官方 DTD 本地校验
   fcp_live.py          # FCP 推送（Launch Services）+ 库磁盘扫描
-  jianying.py          # 剪映 Pro 草稿读写（加密/解密 + 全克隆 donor 写入）
-  jy_crypto_shim.cpp   # 加解密 shim（dlopen 剪映 dylib 调 EncryptUtils）
+  jianying.py          # 剪映草稿读写（全克隆 donor 写入；macOS/Windows 同构）
+  jy_crypto.py         # 加解密双后端（darwin: dylib shim / win32: ctypes 调 videoeditor.dll）
+  jy_crypto_shim.cpp   # macOS 加解密 shim（dlopen 剪映 dylib 调 EncryptUtils）
   jianying_template.json # 新格式空草稿骨架（app 10.8 实测结构，无 donor 时回退）
   __main__.py          # python -m mcp_server（需在项目根启动）
 frontend/              # 静态前端（index.html + css + js）
-tests/                 # Web 端 18 例 + MCP 端到端 17 例 + 分析管线 5 例
+tests/                 # Web 18 + MCP e2e 18 + 管线 5 + 选片 5 + 加解密 11 = 57 例
 ```
 
 ## 开发计划（Roadmap）
@@ -305,15 +322,20 @@ tests/                 # Web 端 18 例 + MCP 端到端 17 例 + 分析管线 5 
 
 ## 已知限制与风险
 
-- **剪映 Pro 草稿是非官方加密格式**：app 升级可能轮换密钥 → 用 `jy_decrypt` 解
-  `draft_info.json` 验证（能解出可读 JSON 即可继续用）；失效时需重新逆向，shim 本身不用改
+- **剪映草稿是非官方加密格式**：密钥由 app 二进制持有（本项目不持有），app 升级换钥
+  行为自动跟随；风险在导出符号/草稿结构变化 → 用 `jy_decrypt` 解 `draft_info.json`
+  验证（能解出可读 JSON 即可继续用）
 - **FCP 无程序化导出**（Apple 只开放导入）：读已有工程需手动 文件→导出→XML，
   或用 `fcp_list_libraries` 磁盘扫描定位
 - **走本地 VLM 的路径需 LM Studio 运行并加载视觉模型**；纯 ffmpeg 工具
   （probe/import/cut/NLE 生成/`video_show_frames`）不依赖——`video_show_frames`
   让多模态 agent 直接看帧出概况，是"LM Studio 没起/没视觉模型"时的完整替代
 - **剪映 Pro 是 macOS 沙盒应用**：仅 `~/Movies` 全可读 + 用户选定书签；
-  库外素材自动复制到 `~/Movies/JianYing-AI-素材/`（可用 `CAPCUT_MEDIA_DIR` 改目录）
+  库外素材自动复制到 `~/Movies/JianYing-AI-素材/`（可用 `CAPCUT_MEDIA_DIR` 改目录；
+  Windows 无此限制）
+- **平台覆盖**：10 个视频分析工具支持 macOS/Windows/Linux；3 个剪映工具支持
+  macOS/Windows（需本机安装对应剪映，缺失时快速报错并给出安装指引）；
+  3 个 FCP 工具仅 macOS（Final Cut Pro 为 Mac 独占产品）
 - 剪映/FCP 的 app 升级可能改变草稿结构或 FCPXML 行为，以"app 打开验证"为准
 
 ## 与相关项目对比（2026-11）
@@ -321,10 +343,10 @@ tests/                 # Web 端 18 例 + MCP 端到端 17 例 + 分析管线 5 
 | 项目 | 定位 | 与本项目差异 |
 |---|---|---|
 | [fcp-mcp-server](https://github.com/DareDev256/fcp-mcp-server) | FCPXML 深度编辑：102 个操作（QC/关键帧/节拍同步/AI 生成填充/MCP Apps 时间线 UI） | 不做 VLM 逐帧理解，不能"看视频找高光"；仅 FCP 单 NLE |
-| [pyJianYingDraft](https://pypi.org/project/pyjianyingdraft/) | 剪映草稿生成/导出（Python，Windows 为主） | 无 Mac Pro 版加密读写，无 VLM 分析，无 FCP |
+| [pyJianYingDraft](https://pypi.org/project/pyjianyingdraft/)（及 [aoguai fork](https://github.com/aoguai/pyJianYingDraft)） | 剪映草稿生成/导出（Python，Windows 为主；fork 支持 Windows 加密草稿读写） | 无 Mac 版加密读写（本项目 FFI 参考其 Windows 实现）、无 VLM 分析、无 FCP、非 MCP |
 | [FableCut](https://github.com/ronak-create/FableCut) | 浏览器 JSON 时间线编辑器，AI agent 可驱动 | 无本地 VLM 分析，不产 NLE 工程文件 |
 | [vision-tool](https://github.com/farhanic017/vision-tool) | MCP 视觉/视频理解服务器 | 只做分析，不产 NLE 工程 |
-| **本项目** | **VLM 逐帧理解 → 高光选片 → 剪映 Pro / FCP 工程文件**，全本地 | 首个公开的 Mac 剪映 Pro 10.x 草稿加密读写；双 NLE 归一化时间线 |
+| **本项目** | **VLM 逐帧理解 → 高光选片 → 剪映 Pro / FCP 工程文件**，全本地 | 首个公开的剪映 Pro 10.x 草稿加密读写（macOS + Windows 双平台）；双 NLE 归一化时间线 |
 
 定位说明：FCP 深度编辑赛道已有强竞品（fcp-mcp-server），本项目 FCP 侧只保证
 "AI 高光组装"够用（片段顺序拼接 + 素材入库 + 推送），深度编辑能力按 Phase 2
@@ -333,8 +355,10 @@ tests/                 # Web 端 18 例 + MCP 端到端 17 例 + 分析管线 5 
 ## 法律声明
 
 - 本项目仅供个人学习与研究使用。剪映草稿加密实现基于 **app 自带的官方代码**
-  （`dlopen` 调用其导出的 `EncryptUtils`），不含密钥、不分发 app 二进制；
-  密钥与格式版权归剪映（CapCut）所有
+  （macOS: `dlopen` 调用其导出的 `EncryptUtils`；Windows: ctypes 调用同一导出），
+  不含密钥、不分发 app 二进制；密钥与格式版权归剪映（CapCut）所有
+- Windows 侧 ctypes FFI 移植自 [aoguai/pyJianYingDraft](https://github.com/aoguai/pyJianYingDraft)
+  的 `draft_crypto.py`（Apache-2.0），保留其许可与署名
 - 剪映、CapCut、Final Cut Pro 为各自公司的商标，本项目与其无任何隶属或背书关系
 - 请仅对自身拥有使用权的视频进行编辑，并遵守各 app 服务条款与当地法律法规
 - 因使用本项目导致的 app 账号/数据问题，作者不承担责任
@@ -345,7 +369,7 @@ tests/                 # Web 端 18 例 + MCP 端到端 17 例 + 分析管线 5 
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/python -m pytest tests/ -v      # 提交前必须 46/46 绿（CI 会跑同样一套）
+.venv/bin/python -m pytest tests/ -v      # 提交前必须全绿（CI: Linux py3.11/3.13 + Windows py3.11）
 ```
 
 - 改动 `mcp_server/` 请先跑 `tests/test_mcp_server.py`（真实 stdio 端到端）
