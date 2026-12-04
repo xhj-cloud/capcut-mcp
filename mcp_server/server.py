@@ -368,14 +368,8 @@ async def video_list_clips(video: str) -> dict:
     return {"video_id": path.stem, "output_dir": str(clips_dir), "clips": clips}
 
 
-@mcp.tool()
-async def video_clip_preview(video: str, clip: str, at_seconds: float = -1) -> list:
-    """从已导出的剪辑片段抽一帧返回图片，供 agent 目检成片效果。
-
-    video: video_id。clip: 剪辑文件名（见 video_list_clips）或库内路径。
-    at_seconds: 取该时刻的帧（默认取片段 1/3 处）。
-    返回文字说明 + 图片。
-    """
+async def _clip_target(video: str, clip: str) -> tuple[Path, Path]:
+    """解析 clip 参数 → (源视频, clip 文件)，校验 clip 必须在该视频的剪辑目录下。"""
     path = library.resolve_video(video)
     clips_dir = path.parent / library.CLIPS_DIR_NAME / path.stem
     target = Path(clip)
@@ -386,25 +380,91 @@ async def video_clip_preview(video: str, clip: str, at_seconds: float = -1) -> l
         raise ValueError(f"clip 必须是 {clips_dir} 下的文件: {clip}")
     if not target.is_file():
         raise ValueError(f"剪辑文件不存在: {clip}（先用 video_list_clips 查看）")
+    return path, target
 
-    dur = library.probe_video(target)["duration_seconds"]
-    at = at_seconds if at_seconds >= 0 else min(max(dur / 3, 0.1), max(dur - 0.1, 0.1))
 
-    import tempfile
-    with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
-        tmp_path = tmp.name
+async def _extract_frame(src: Path, at: float, out: Path, scale_w: int) -> None:
+    """抽一帧到 out（宽 scale_w，高度等比），失败抛 RuntimeError。
+
+    -ss 前置（输入 seek）：ffmpeg 默认 accurate_seek，从最近关键帧解码到
+    目标点，对本地常规容器（mp4/mov/mkv）是帧精确且快的。
+    """
     proc = await asyncio.create_subprocess_exec(
-        "ffmpeg", "-ss", str(at), "-i", str(target),
-        "-frames:v", "1", "-q:v", "3", "-y", tmp_path,
+        "ffmpeg", "-v", "error", "-ss", f"{at:.3f}", "-i", str(src),
+        "-frames:v", "1", "-vf", f"scale={scale_w}:-2,format=yuvj420p",
+        "-q:v", "4", "-y", str(out),
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     )
     _, stderr = await asyncio.wait_for(proc.communicate(), timeout=60)
-    if proc.returncode != 0 or not Path(tmp_path).is_file():
-        raise RuntimeError(f"抽帧失败: {stderr.decode(errors='replace')[:300]}")
+    if proc.returncode != 0 or not out.is_file():
+        raise RuntimeError(f"抽帧失败 @ {at:.1f}s: {stderr.decode(errors='replace')[:300]}")
 
-    raw = Path(tmp_path).read_bytes()
-    Path(tmp_path).unlink(missing_ok=True)
-    note = f"[{path.stem}] {target.name} @ {at:.1f}s（片段时长 {dur}s）"
+
+@mcp.tool()
+async def video_clip_preview(video: str, clip: str, at_seconds: float = -1,
+                             sheet: bool = False, samples: int = 6) -> list:
+    """从已导出的剪辑片段抽帧返回图片，供 agent 目检成片效果。
+
+    video: video_id。clip: 剪辑文件名（见 video_list_clips）或库内路径。
+    sheet=False（默认）: 抽一帧，at_seconds 指定时刻（默认片段 1/3 处）。
+    sheet=True: 均匀抽 samples 帧（默认 6，2~12）拼成一张接触印相纸，
+    一次核对起止边界与整体内容——核对生成草稿的全套片段时比逐帧省 token。
+    返回文字说明（含每格时间戳）+ 图片。
+    """
+    import math
+    import shutil
+    import tempfile
+
+    path, target = await _clip_target(video, clip)
+    dur = library.probe_video(target)["duration_seconds"]
+
+    if not sheet:
+        at = at_seconds if at_seconds >= 0 else min(max(dur / 3, 0.1), max(dur - 0.1, 0.1))
+        with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
+            tmp_path = tmp.name
+        try:
+            await _extract_frame(target, at, Path(tmp_path), 640)
+            raw = Path(tmp_path).read_bytes()
+        finally:
+            Path(tmp_path).unlink(missing_ok=True)
+        note = f"[{path.stem}] {target.name} @ {at:.1f}s（片段时长 {dur:.1f}s）"
+        return [
+            {"type": "text", "text": note},
+            Image(data=raw, format="jpeg"),
+        ]
+
+    samples = max(2, min(12, int(samples)))
+    # 采样点取每格中点（i+0.5）/N：避开首尾黑帧；末端钳制防 seek 越过 EOF
+    times = [min(max(dur * (i + 0.5) / samples, 0.05), max(dur - 0.2, 0.05))
+             for i in range(samples)]
+    cols = 2 if samples <= 3 else (4 if samples >= 10 else 3)
+    rows = math.ceil(samples / cols)
+
+    tmpdir = Path(tempfile.mkdtemp(prefix="va_clip_"))
+    try:
+        for i, t in enumerate(times):
+            await _extract_frame(target, t, tmpdir / f"f{i:03d}.jpg", 400)
+        sheet_path = tmpdir / "sheet.jpg"
+        proc = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-v", "error", "-start_number", "0",
+            "-i", str(tmpdir / "f%03d.jpg"),
+            "-filter_complex", f"tile={cols}x{rows}:padding=6:color=white",
+            "-frames:v", "1", "-y", str(sheet_path),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        _, stderr = await asyncio.wait_for(proc.communicate(), timeout=60)
+        if proc.returncode != 0 or not sheet_path.is_file():
+            raise RuntimeError(f"拼图失败: {stderr.decode(errors='replace')[:300]}")
+        raw = sheet_path.read_bytes()
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+    note = (
+        f"[{path.stem}] {target.name}（片段时长 {dur:.1f}s）接触印相纸：{cols}x{rows} 格，"
+        f"自左向右、自上而下均匀取样\n"
+        + "  ".join(f"图{i + 1}={t:.1f}s" for i, t in enumerate(times))
+        + "\n起点应是片段开头画面、末格应接近片段结尾；与预期不符说明片段内容有问题。"
+    )
     return [
         {"type": "text", "text": note},
         Image(data=raw, format="jpeg"),
@@ -507,6 +567,109 @@ async def ai_backend_check() -> dict:
             "或不依赖 LM Studio：用 video_show_frames 让 agent 直接看帧。"
         )
     return result
+
+
+async def _bin_version(name: str) -> tuple[bool, str]:
+    """探测可执行文件 → (是否可用, 版本首行/错误说明)。"""
+    import shutil
+    if shutil.which(name) is None:
+        return False, "不在 PATH 中"
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            name, "-version",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=30)
+        first = out.decode(errors="replace").strip().splitlines()
+        return proc.returncode == 0, (first[0][:80] if first else f"exit={proc.returncode}")
+    except Exception as exc:  # noqa: BLE001
+        return False, f"探测失败: {exc}"
+
+
+@mcp.tool()
+async def system_doctor() -> dict:
+    """系统体检：一次查全 ffmpeg / 视频库 / LM Studio / 剪映 / FCP / 素材目录。
+
+    新环境部署或任何工具报「缺依赖」时先调它：每项能力给状态 + 修复指引（report 字段）。
+    纯只读探测，不安装任何东西。
+    """
+    import os
+    from mcp_server.fcp_xml import find_fcpxml_dtd
+    from mcp_server.jianying import crypto_status, drafts_root, media_dir
+
+    checks: list[dict] = []
+
+    def add(name: str, ok: bool, detail: str, fix: str = "") -> None:
+        checks.append({"name": name, "ok": ok, "detail": detail, "fix": fix})
+
+    add("platform", True, f"{sys.platform} / Python {sys.version.split()[0]}")
+
+    for tool in ("ffmpeg", "ffprobe"):
+        ok, detail = await _bin_version(tool)
+        add(tool, ok, detail,
+            "" if ok else "macOS: brew install ffmpeg / Windows: winget install Gyan.FFmpeg / "
+                          "Linux: apt install ffmpeg")
+
+    try:
+        up = library.resolve_upload_dir()
+        vids = library.list_videos()
+        add("video_library", up.is_dir(),
+            f"{up}（{len(vids)} 个视频）",
+            "" if up.is_dir() else "创建目录后用 video_import 导入视频")
+    except Exception as exc:  # noqa: BLE001
+        add("video_library", False, f"探测失败: {exc}"[:200])
+
+    try:
+        conn = await _analyzer().test_connection()
+        if conn.get("connected"):
+            add("lm_studio", True, f"已连接，模型 {conn.get('model')}")
+        else:
+            add("lm_studio", False, str(conn.get("error", "不可达"))[:200],
+                "启动 LM Studio 并加载视觉多模态模型；或改用 video_show_frames（不依赖 LM Studio）")
+    except Exception as exc:  # noqa: BLE001
+        add("lm_studio", False, f"探测失败: {exc}"[:200])
+
+    try:
+        st = crypto_status()
+        dr = drafts_root()
+        drafts = sorted(p.name for p in dr.iterdir() if p.is_dir()) if dr.is_dir() else []
+        if st["backend"] in ("dylib", "dll"):
+            add("jianying", True,
+                f"backend={st['backend']}，app 加密器就绪；草稿根 {dr}（{len(drafts)} 个草稿）",
+                "" if drafts else "还没有真实草稿：在剪映里新建一个草稿（写入时的 donor 模板）")
+        elif sys.platform in ("darwin", "win32"):
+            fix = ("macOS: 安装剪映 Pro" if sys.platform == "darwin"
+                   else "Windows: 安装剪映专业版后设置 JY_INSTALL_DIR（含 videoeditor.dll 的安装目录）")
+            add("jianying", False,
+                f"未检测到剪映（草稿根{'存在' if dr.is_dir() else '不存在'}）", fix)
+        else:
+            add("jianying", False, "Linux 无剪映桌面版", "capcut_* 工具不可用")
+    except Exception as exc:  # noqa: BLE001
+        add("jianying", False, f"探测失败: {exc}"[:200])
+
+    try:
+        dtd = find_fcpxml_dtd("1.14")
+        add("fcp_xml", dtd is not None,
+            str(dtd) if dtd else "未找到 FCPXML DTD",
+            "" if dtd else "fcp_* 推送工具需要安装 Final Cut Pro（Mac 独占产品）")
+    except Exception as exc:  # noqa: BLE001
+        add("fcp_xml", False, f"探测失败: {exc}"[:200])
+
+    try:
+        md = media_dir()
+        ok = md.parent.is_dir() and os.access(md.parent, os.W_OK)
+        add("media_dir", ok, str(md), "" if ok else f"父目录不可写，无法自动建目录: {md}")
+    except Exception as exc:  # noqa: BLE001
+        add("media_dir", False, f"探测失败: {exc}"[:200])
+
+    ok_count = sum(1 for c in checks if c["ok"])
+    lines = [f"体检: {ok_count}/{len(checks)} 项通过"]
+    for c in checks:
+        mark = "✓" if c["ok"] else "✗"
+        line = f"{mark} {c['name']}: {c['detail']}"
+        if not c["ok"] and c["fix"]:
+            line += f" → {c['fix']}"
+        lines.append(line)
+    return {"ok": ok_count == len(checks), "checks": checks, "report": "\n".join(lines)}
 
 
 # ======================================================================

@@ -13,7 +13,7 @@
 > Notable points:
 > - First public read/write of the **encrypted JianYing Pro** draft format on both platforms — no key extraction: the app's own `libvideoeditor.dylib` (macOS, via `dlopen`) / `videoeditor.dll` (Windows, via ctypes) does the AES-GCM work (see [below](#剪映草稿加密macos--windows实测-app-1080-2026-11)).
 > - Dual-NLE output with a **normalized timeline structure** (JianYing ↔ FCP results are interchangeable).
-> - 16 MCP tools, 57 tests (macOS + Linux + Windows CI), zero cloud dependencies (pure-ffmpeg tools — incl. `video_show_frames` — work with LM Studio off).
+> - 17 MCP tools, 59 tests (macOS + Linux + Windows CI), zero cloud dependencies (pure-ffmpeg tools — incl. `video_show_frames` — work with LM Studio off).
 > - Frame analysis runs **concurrently** (configurable) and **resumes from checkpoint** after an interruption.
 >
 > Quick start (macOS): install deps → load a vision model in LM Studio → point your MCP client at `server.py` (config in [启动与接入](#启动与接入)).
@@ -89,7 +89,7 @@ python3 -m venv .venv
 
 把「VLM 逐帧理解 → 高光选片 → ffmpeg 导出 → NLE 工程生成」暴露成 MCP 工具，供任意 MCP 客户端接入。
 
-### 工具列表（16 个）
+### 工具列表（17 个）
 
 **视频分析**：
 
@@ -102,7 +102,7 @@ python3 -m venv .venv
 | `video_suggest_highlights` | AI 基于分析结果推荐精彩片段（时间段 + 标题）；长视频自动分块分级汇总，中间内容不丢失 | 是 |
 | `video_cut` | 按时间段导出片段（默认重编码精确切点；`fast=true` 流复制秒出） | 否 |
 | `video_list_clips` | 列出已导出剪辑（文件名/大小/时长） | 否 |
-| `video_clip_preview` | 从剪辑抽一帧返回**图片**，供 agent 目检成片 | 否 |
+| `video_clip_preview` | 从剪辑抽帧返回**图片**：单帧（`at_seconds`）或 `sheet=true` 接触印相纸（N 帧拼一张图，省 token 核对边界） | 否 |
 | `video_show_frames` | 均匀抽 N 帧返回**图片**，agent 用自己的视觉能力直接看视频出概况/选片（支持时间段放大） | 否 |
 | `ai_backend_check` | 诊断 LM Studio 连接 + 视觉模型能力 | — |
 
@@ -116,6 +116,12 @@ python3 -m venv .venv
 | `capcut_list_drafts` | 列出剪映 Pro 草稿（时长/轨道/片段数） | 解密真实内容（可信源），回退明文缓存 |
 | `capcut_read_draft` | 读剪映草稿 → 归一化时间线（与 FCP 输出结构一致） | 优先解密 `draft_info.json`（可信源）；时间换算为秒 |
 | `capcut_generate_draft` | 片段列表 → 新草稿（写入草稿目录 + 登记注册表） | 全克隆 donor + 5 处重新加密；素材不在 `~/Movies` 自动复制；以 app 打开为准 |
+
+**系统诊断**：
+
+| 工具 | 作用 | 说明 |
+|---|---|---|
+| `system_doctor` | 一次体检：ffmpeg/ffprobe / 视频库 / LM Studio / 剪映（双后端）/ FCP DTD / 素材目录 | 新环境部署或报「缺依赖」时先调它；纯只读，给状态 + 修复指引 |
 
 推荐 agent 工作流（两条，按需选）：
 
@@ -205,7 +211,7 @@ claude mcp add capcut-mcp \
 MCP 工具 + GUI 侧边栏面板，不污染主仓库：
 
 ```bash
-# 插件内 cordis.patch.yml 声明 stdio MCP 服务器（16 个工具，超时 1 小时）
+# 插件内 cordis.patch.yml 声明 stdio MCP 服务器（17 个工具，超时 1 小时）
 # index.js 宿主端注册只读状态 API：/api/video-analyzer/library|analysis|clips|drafts|backend
 # client.js 客户端面板「视频分析器」：视频库 / 分析结果 / 剪映草稿 / LM Studio 状态，5s 轮询
 ```
@@ -246,8 +252,9 @@ data/uploads/                  # 视频库（paths.upload_dir，支持子文件�
 CI（GitHub Actions）在 push / PR 时自动跑同一套测试：Linux（Python 3.11 + 3.13）
 + Windows（Python 3.11）。其中 4 个 NLE 用例（FCP DTD 校验 / 剪映草稿读写 e2e /
 剪映 dll 往返×2）依赖本机安装 Final Cut Pro / 剪映，缺失时自动跳过——
-CI（Linux）44 passed + 2 skipped，CI（Windows）53 passed + 4 skipped，
-装了剪映/FCP 的 Mac 本机全量 57 个（55 passed + 2 个 Windows 专属跳过）。
+CI（Linux）54 passed + 5 skipped，CI（Windows，无剪映）56 passed + 3 skipped，
+装了剪映/FCP 的 Mac 本机全量 59 个（57 passed + 2 个 Windows 专属跳过）；
+装好剪映专业版的 Windows 上 57 passed + 2 skipped（dll 往返 + NLE e2e 真跑）。
 
 ## 目录结构
 
@@ -260,7 +267,7 @@ backend/               # FastAPI Web 应用
   services/            # video_processor(抽帧) / ai_analyzer(VLM) / frame_pipeline(并发+checkpoint) /
                        # video_editor(ffmpeg剪辑) / report_generator
 mcp_server/            # MCP 服务器实现
-  server.py            # 16 个 MCP 工具（10 视频分析 + 6 NLE 工程读写）
+  server.py            # 17 个 MCP 工具（10 视频分析 + 6 NLE 工程读写 + 1 系统体检）
   highlight_selection.py # 高光选片（单级直选 / 长视频分块分级汇总）
   library.py           # 视频库共享工具（解析/导入/防覆盖输出）
   fcp_xml.py           # FCPXML 构建/解析 + 官方 DTD 本地校验
@@ -271,7 +278,7 @@ mcp_server/            # MCP 服务器实现
   jianying_template.json # 新格式空草稿骨架（app 10.8 实测结构，无 donor 时回退）
   __main__.py          # python -m mcp_server（需在项目根启动）
 frontend/              # 静态前端（index.html + css + js）
-tests/                 # Web 18 + MCP e2e 18 + 管线 5 + 选片 5 + 加解密 11 = 57 例
+tests/                 # Web 18 + MCP e2e 20 + 管线 5 + 选片 5 + 加解密 11 = 59 例
 ```
 
 ## 开发计划（Roadmap）

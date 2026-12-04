@@ -131,6 +131,23 @@ def _text_payload(result) -> dict:
     return json.loads(texts[0])
 
 
+def test_system_doctor(mcp_env):
+    """system_doctor 一次体检：结构完整、关键项齐全、纯只读。"""
+
+    async def go(session):
+        return await session.call_tool("system_doctor", {})
+
+    d = _text_payload(_run(_with_session(go, mcp_env)))
+    assert isinstance(d["ok"], bool)
+    assert isinstance(d["report"], str) and "体检" in d["report"]
+    names = {c["name"] for c in d["checks"]}
+    assert {"platform", "ffmpeg", "ffprobe", "video_library",
+            "lm_studio", "jianying", "fcp_xml", "media_dir"} <= names
+    for c in d["checks"]:
+        assert isinstance(c["ok"], bool) and c["detail"]
+        assert "fix" in c
+
+
 def test_list_tools(mcp_env):
     async def go(session):
         tools = await session.list_tools()
@@ -141,6 +158,7 @@ def test_list_tools(mcp_env):
         "video_list", "video_probe", "video_import", "video_analyze",
         "video_suggest_highlights", "video_cut", "video_list_clips",
         "video_clip_preview", "video_show_frames", "ai_backend_check",
+        "system_doctor",
     }
     assert expected <= names, f"缺少工具: {expected - names}"
 
@@ -254,6 +272,29 @@ def test_clip_preview_returns_image(mcp_env, sample_video):
     assert not result.isError, result.content
     types = [c.type for c in result.content]
     assert "image" in types, f"应返回图片内容，实际: {types}"
+
+
+def test_clip_preview_sheet(mcp_env, sample_video):
+    """sheet=True 返回一张接触印相纸（N 帧拼图）+ 每格时间戳说明。"""
+
+    async def go(session):
+        await session.call_tool("video_cut", {
+            "video": "sample",
+            "clips": [{"start": 1, "end": 4, "title": "拼图"}],
+        })
+        return await session.call_tool("video_clip_preview", {
+            "video": "sample", "clip": "clip_01_拼图.mp4",
+            "sheet": True, "samples": 6,
+        })
+
+    result = _run(_with_session(go, mcp_env))
+    assert not result.isError, result.content
+    texts = [c for c in result.content if c.type == "text"]
+    images = [c for c in result.content if c.type == "image"]
+    assert len(images) == 1, f"应返回 1 张拼图，实际 {len(images)}"
+    assert images[0].mimeType == "image/jpeg"
+    assert "接触印相纸" in texts[0].text
+    assert "图6" in texts[0].text  # 6 格时间戳清单
 
 
 def test_video_show_frames_returns_images(mcp_env, sample_video):
