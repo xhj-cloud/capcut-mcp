@@ -37,7 +37,7 @@ def _counter_path() -> Path:
 def _load_counter() -> int:
     p = _counter_path()
     if p.exists():
-        return json.loads(p.read_text()).get("counter", 0)
+        return json.loads(p.read_text(encoding="utf-8")).get("counter", 0)
     return 0
 
 

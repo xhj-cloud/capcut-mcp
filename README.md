@@ -13,7 +13,7 @@
 > Notable points:
 > - First public read/write of the **encrypted JianYing Pro** draft format on both platforms — no key extraction: the app's own `libvideoeditor.dylib` (macOS, via `dlopen`) / `videoeditor.dll` (Windows, via ctypes) does the AES-GCM work (see [below](#剪映草稿加密macos--windows实测-app-1080-2026-11)).
 > - Dual-NLE output with a **normalized timeline structure** (JianYing ↔ FCP results are interchangeable).
-> - 17 MCP tools, 62 tests (macOS + Linux + Windows CI), zero cloud dependencies (pure-ffmpeg tools — incl. `video_show_frames` — work with LM Studio off).
+> - 17 MCP tools, 63 tests (macOS + Linux + Windows CI), zero cloud dependencies (pure-ffmpeg tools — incl. `video_show_frames` — work with LM Studio off).
 > - Frame analysis runs **concurrently** (configurable) and **resumes from checkpoint** after an interruption.
 >
 > Quick start (macOS): install deps → load a vision model in LM Studio → point your MCP client at `server.py` (config in [启动与接入](#启动与接入)).
@@ -254,9 +254,9 @@ data/uploads/                  # 视频库（paths.upload_dir，支持子文件�
 CI（GitHub Actions）在 push / PR 时自动跑同一套测试：Linux（Python 3.11 + 3.13）
 + Windows（Python 3.11）。其中 4 个 NLE 用例（FCP DTD 校验 / 剪映草稿读写 e2e /
 剪映 dll 往返×2）依赖本机安装 Final Cut Pro / 剪映，缺失时自动跳过——
-CI（Linux）57 passed + 5 skipped，CI（Windows，无剪映）59 passed + 3 skipped，
-装了剪映/FCP 的 Mac 本机全量 62 个（60 passed + 2 个 Windows 专属跳过）；
-装好剪映专业版的 Windows 上 60 passed + 2 skipped（dll 往返 + NLE e2e 真跑）。
+CI（Linux）58 passed + 5 skipped，CI（Windows，无剪映）60 passed + 3 skipped，
+装了剪映/FCP 的 Mac 本机全量 63 个（61 passed + 2 个 Windows 专属跳过）；
+装好剪映专业版的 Windows 上 61 passed + 2 skipped（dll 往返 + NLE e2e 真跑）。
 
 ## 目录结构
 
@@ -280,7 +280,7 @@ mcp_server/            # MCP 服务器实现
   jianying_template.json # 新格式空草稿骨架（app 10.8 实测结构，无 donor 时回退）
   __main__.py          # python -m mcp_server（需在项目根启动）
 frontend/              # 静态前端（index.html + css + js）
-tests/                 # Web 18 + MCP e2e 20 + 管线 5 + 选片 5 + 加解密 14 = 62 例
+tests/                 # Web 18 + MCP e2e 20 + 管线 5 + 选片 5 + 加解密 14 + 配置 1 = 63 例
 ```
 
 ## 开发计划（Roadmap）
