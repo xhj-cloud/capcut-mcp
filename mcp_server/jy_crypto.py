@@ -83,11 +83,23 @@ def find_dylib() -> Optional[Path]:
     return Path(hits[0]) if hits else None
 
 
+def _version_key(p: Path):
+    """版本目录名（如 11.9.3.14954）→ 可排序的整数元组。"""
+    parts = p.parent.name.split(".")
+    key = []
+    for x in parts:
+        key.append(int(x) if x.isdigit() else 0)
+    return tuple(key)
+
+
 def find_videoeditor_dll() -> Optional[Path]:
     """定位剪映专业版的 videoeditor.dll（Windows）。
 
     顺序: JY_DLL（直接指 DLL）> JY_INSTALL_DIR（安装目录）> 常见安装路径 glob。
-    剪映专业版按版本装目录，如 C:\\Program Files\\JianyingPro\\10.8.0.0\\。
+    安装位置（按版本装目录）:
+    - 经典: C:\\Program Files\\JianyingPro\\<版本>\\
+    - 新版按用户安装（剪映 11.x 实测 11.9.3.14954）:
+      %LOCALAPPDATA%\\JianyingPro\\Apps\\<版本>\\
     """
     env = os.environ.get("JY_DLL")
     if env:
@@ -104,13 +116,15 @@ def find_videoeditor_dll() -> Optional[Path]:
              r"C:\Program Files (x86)\JianyingPro\*\videoeditor.dll"]
     lad = os.environ.get("LOCALAPPDATA")
     if lad:
+        roots.append(str(Path(lad) / "JianyingPro" / "Apps" / "*" / "videoeditor.dll"))
         roots.append(str(Path(lad) / "JianyingPro" / "*" / "videoeditor.dll"))
+    best = None
     for pat in roots:
-        hits = glob.glob(pat)
-        if hits:
-            # 版本目录多时取版本号最大的
-            return Path(sorted(hits)[-1])
-    return None
+        for hit in glob.glob(pat):
+            p = Path(hit)
+            if best is None or _version_key(p) > _version_key(best):
+                best = p
+    return best
 
 
 def crypto_status() -> dict:

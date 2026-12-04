@@ -97,6 +97,44 @@ def test_backend_missing_actionable(monkeypatch):
             jy_crypto._get_backend()
 
 
+# ---------------------------------------------------------------- dll 路径探测（平台无关）
+
+def test_find_dll_env_override(monkeypatch, tmp_path):
+    """JY_DLL 直指 DLL，最高优先。"""
+    p = tmp_path / "custom.dll"
+    p.write_bytes(b"x")
+    monkeypatch.setenv("JY_DLL", str(p))
+    assert find_videoeditor_dll() == p
+
+
+def test_find_dll_install_dir(monkeypatch, tmp_path):
+    """JY_INSTALL_DIR 指安装目录（目录 + videoeditor.dll）。"""
+    d = tmp_path / "install"
+    d.mkdir()
+    (d / "videoeditor.dll").write_bytes(b"x")
+    monkeypatch.delenv("JY_DLL", raising=False)
+    monkeypatch.setenv("JY_INSTALL_DIR", str(d))
+    assert find_videoeditor_dll() == d / "videoeditor.dll"
+
+
+def test_find_dll_per_user_apps(monkeypatch, tmp_path):
+    """新版按用户安装位置 %LOCALAPPDATA%\\JianyingPro\\Apps\\<版本>\\
+    应被发现；多版本目录取版本号最大者。"""
+    fake_lad = tmp_path / "lad"
+    for ver in ("10.8.0.0", "11.9.3.14954"):
+        d = fake_lad / "JianyingPro" / "Apps" / ver
+        d.mkdir(parents=True)
+        (d / "videoeditor.dll").write_bytes(b"x")
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("LOCALAPPDATA", str(fake_lad))
+    monkeypatch.delenv("JY_DLL", raising=False)
+    monkeypatch.delenv("JY_INSTALL_DIR", raising=False)
+    found = find_videoeditor_dll()
+    assert found is not None, "应发现 per-user Apps 安装位置的 dll"
+    assert found.parent.name == "11.9.3.14954"
+
+
 # ---------------------------------------------------------------- CLI 约定（隔离子进程入口）
 
 def test_cli_usage_error():
