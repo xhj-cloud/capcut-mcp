@@ -877,7 +877,8 @@ async def capcut_generate_draft(
         r = subprocess.run(
             ["ffmpeg", "-v", "error", "-y", "-ss", str(norm[0]["in_s"] + 0.1),
              "-i", first, "-frames:v", "1", "-vf", "scale=640:-2", str(cover)],
-            capture_output=True, text=True, timeout=60)
+            capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=60)
         if r.returncode == 0:
             cover = str(cover)
         else:

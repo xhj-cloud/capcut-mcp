@@ -177,7 +177,8 @@ async def list_clips(video_id: str):
             result = subprocess.run([
                 "ffprobe", "-v", "quiet", "-show_format",
                 "-print_format", "json", str(f),
-            ], capture_output=True, text=True, timeout=10)
+            ], capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=10)
             d = json.loads(result.stdout)
             dur = round(float(d.get("format", {}).get("duration", 0)), 1)
         except Exception:

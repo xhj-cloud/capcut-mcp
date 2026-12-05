@@ -97,7 +97,8 @@ def get_video_metadata(filepath: Path) -> dict:
             "ffprobe", "-v", "quiet", "-print_format", "json",
             "-show_format", "-show_streams", str(filepath),
         ]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        result = subprocess.run(cmd, capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", timeout=30)
         data = json.loads(result.stdout)
         duration = float(data.get("format", {}).get("duration", 0))
         video_stream = None

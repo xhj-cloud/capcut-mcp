@@ -15,6 +15,7 @@ import json
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -78,11 +79,15 @@ analysis:
   frame_interval: 2
   max_frames: 10
 paths:
-  upload_dir: "{upload}"
+  upload_dir: "{upload.as_posix()}"
 """,
         encoding="utf-8",
     )
-    return {"VIDEO_ANALYZER_CONFIG": str(cfg)}
+    # XDG_CACHE_HOME 不在 MCP SDK 默认继承列表里，须显式注入；
+    # 指向测试专属临时目录，避免与用户真实 ~/.cache 共享（shim 编译产物
+    # 与 .jy_*.tmp 固定文件名，并发跑会互踩）。
+    return {"VIDEO_ANALYZER_CONFIG": str(cfg),
+            "XDG_CACHE_HOME": str(root / "cache")}
 
 
 @pytest.fixture(scope="module")
@@ -104,14 +109,14 @@ def sample_video(library_dir, tmp_path_factory) -> Path:
 async def _with_session(coro_factory, extra_env: dict | None = None):
     """起一个 MCP 会话，执行 coro_factory(session)，返回其结果。
 
-    用顶层 server.py 入口 + 非项目根 cwd（/tmp 级别），与真实客户端配置一致，
-    顺带覆盖"任意目录启动"路径。
+    用顶层 server.py 入口 + 非项目根 cwd（系统临时目录），与真实客户端配置一致，
+    顺带覆盖"任意目录启动"路径。跨平台：Windows 无 /tmp，用 gettempdir()。
     """
     env = dict(get_default_environment())
     if extra_env:
         env.update(extra_env)
     params = StdioServerParameters(
-        command=PYTHON, args=[str(SERVER_PY)], cwd="/tmp", env=env,
+        command=PYTHON, args=[str(SERVER_PY)], cwd=tempfile.gettempdir(), env=env,
     )
     async with stdio_client(params) as (read, write):
         async with ClientSession(read, write) as session:

@@ -113,7 +113,8 @@ def probe_video(path: Path) -> dict:
         "ffprobe", "-v", "quiet", "-print_format", "json",
         "-show_format", "-show_streams", str(path),
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    result = subprocess.run(cmd, capture_output=True, text=True,
+                            encoding="utf-8", errors="replace", timeout=30)
     if result.returncode != 0:
         raise RuntimeError(f"ffprobe 失败: {result.stderr[:300]}")
     data = json.loads(result.stdout)

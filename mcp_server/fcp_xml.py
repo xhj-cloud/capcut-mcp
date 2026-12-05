@@ -97,7 +97,8 @@ def validate_fcpxml(xml_text: str) -> tuple[bool, str]:
     try:
         r = subprocess.run(
             ["xmllint", "--noout", "--valid", tmp],
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=30,
         )
         if r.returncode == 0:
             return True, "ok"

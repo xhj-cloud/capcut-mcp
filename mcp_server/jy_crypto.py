@@ -23,6 +23,12 @@ app 二进制中），app 升级换钥后行为自动跟随本机安装版本。
     JY_CRYPTO_BACKEND 强制后端: dylib | dll | auto（默认 auto，按平台+app 探测）
     JY_NO_ROUNDTRIP   =1 时跳过 dll 后端加密后的回环自检（默认开启自检）
 
+已知限制: 剪映专业版 11.7.0+ 把解密密钥改为运行时注入（VESDKModule::
+SetCryptorKeyDelegate / ICryptoKeyStore），外部进程直接调 videoeditor.dll 的
+EncryptUtils::decrypt 恒返回 ok=true 但 0 字节（encrypt 不受影响），见
+aoguai/pyJianYingDraft issue #1。本模块对 11.7+ 自动跳过回环自检（encrypt 仍可用）、
+jy_decrypt 给出明确报错；读取草稿由 jianying.py 回退明文 template.tmp。
+
 dll 后端的实际 DLL 调用在隔离子进程中执行
 （sys.executable -m mcp_server.jy_crypto --enc/--dec <in> <out>），
 DLL 崩溃（ABI 不匹配等）不会带崩 MCP 服务。
@@ -127,6 +133,29 @@ def find_videoeditor_dll() -> Optional[Path]:
     return best
 
 
+# 剪映专业版 11.7.0 起解密密钥改为运行时注入（VESDKModule::SetCryptorKeyDelegate /
+# ICryptoKeyStore），外部进程直接调 EncryptUtils::decrypt 恒返回 ok=true 但 0 字节
+# （encrypt 不受影响）。见 aoguai/pyJianYingDraft issue #1。
+_JY_DECRYPT_BROKEN_SINCE = (11, 7)
+
+
+def dll_decrypt_supported() -> bool:
+    """当前剪映版本的 dll 后端 decrypt 是否可用（非 win32 / 未装 app 时返回 True）。
+
+    11.7.0+ 返回 False：decrypt 需 app 运行时注入密钥委托，外部进程无法调用。
+    版本目录名不可识别（如手工放置的 dll）时保守返回 True，交给回环自检验证。
+    """
+    if sys.platform != "win32":
+        return True
+    dll = find_videoeditor_dll()
+    if dll is None:
+        return True
+    key = _version_key(dll)
+    if len(key) < 2 or key[0] == 0:
+        return True
+    return not (key >= _JY_DECRYPT_BROKEN_SINCE)
+
+
 def crypto_status() -> dict:
     """加解密能力诊断（供工具报错/状态面板用）。"""
     return {
@@ -218,7 +247,7 @@ def _shim_binary() -> Path:
     out = subprocess.run(
         ["clang++", "-std=c++17", "-O1", "-o", str(bin_path.with_suffix(".new")),
          str(_SHIM_SRC)],
-        capture_output=True, text=True)
+        capture_output=True, text=True, encoding="utf-8", errors="replace")
     if out.returncode != 0:
         raise JyCryptoError(f"shim 编译失败: {out.stderr[:500]}")
     os.replace(str(bin_path.with_suffix(".new")), str(bin_path))
@@ -239,7 +268,8 @@ def _dylib_run(mode: str, text: str) -> str:
     env["DYLD_LIBRARY_PATH"] = str(dylib.parent) + os.pathsep + \
         env.get("DYLD_LIBRARY_PATH", "")
     r = subprocess.run([str(_shim_binary()), mode, str(inp), str(outp)],
-                       capture_output=True, text=True, env=env, timeout=120)
+                       capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", env=env, timeout=120)
     try:
         if r.returncode != 0:
             raise JyCryptoError(f"剪映草稿{'加密' if mode == 'encrypt' else '解密'}失败: "
@@ -430,7 +460,12 @@ def _run_isolated(mode: str, data: bytes, timeout: float = 120) -> bytes:
         flag = "--enc" if mode == "encrypt" else "--dec"
         cmd = [sys.executable, "-m", "mcp_server.jy_crypto", flag, str(inp), str(outp)]
         try:
+            # stdin=DEVNULL: 子进程输入走 in.bin 文件、不读 stdin；显式切断对
+            # 父进程 stdin 的继承（MCP 服务进程的 stdin 是协议管道，被 DLL 子
+            # 进程继承后其运行时初始化会阻塞，导致加密子进程挂起超时）。
             r = subprocess.run(cmd, capture_output=True, text=True,
+                               encoding="utf-8", errors="replace",
+                               stdin=subprocess.DEVNULL,
                                env=env, timeout=timeout, cwd=str(_PROJECT_ROOT))
         except subprocess.TimeoutExpired as exc:
             raise JyCryptoProcessError(cmd, None, exc.stdout, exc.stderr,
@@ -450,6 +485,10 @@ def jy_encrypt(plain: str) -> str:
     # dll 后端：子进程隔离 + 默认回环自检（JY_NO_ROUNDTRIP=1 关闭）
     if os.environ.get("JY_NO_ROUNDTRIP") == "1":
         return _run_isolated("encrypt", plain.encode("utf-8")).decode("utf-8")
+    if not dll_decrypt_supported():
+        # 剪映 11.7+ decrypt 需运行时密钥委托，外部进程无法回环自检；
+        # encrypt 本身可用，跳过自检直接返回密文。
+        return _run_isolated("encrypt", plain.encode("utf-8")).decode("utf-8")
     cipher = _run_isolated("encrypt", plain.encode("utf-8")).decode("utf-8")
     back = _run_isolated("decrypt", cipher.encode("utf-8")).decode("utf-8")
     if back != plain:
@@ -462,6 +501,11 @@ def jy_decrypt(cipher: str) -> str:
     backend = _get_backend()
     if backend == "dylib":
         return _dylib_run("decrypt", cipher)
+    if not dll_decrypt_supported():
+        raise JyCryptoError(
+            "剪映 11.7+ 的解密需 app 运行时注入密钥（SetCryptorKeyDelegate），"
+            "外部进程调用 videoeditor.dll 的 decrypt 恒返回空，无法解密草稿。"
+            "（见 aoguai/pyJianYingDraft issue #1；读取草稿依赖明文 template.tmp 回退）")
     return _run_isolated("decrypt", cipher.encode("utf-8")).decode("utf-8")
 
 

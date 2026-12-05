@@ -19,6 +19,7 @@ from mcp_server.jy_crypto import (
     MsvcStringArg,
     _take_msvc_string,
     crypto_status,
+    dll_decrypt_supported,
     find_dylib,
     find_videoeditor_dll,
     jy_decrypt,
@@ -165,6 +166,11 @@ def test_dylib_roundtrip():
     not (sys.platform == "win32" and find_videoeditor_dll() is not None),
     reason="需要 Windows + 剪映专业版（videoeditor.dll，可设 JY_INSTALL_DIR）",
 )
+@pytest.mark.skipif(
+    not dll_decrypt_supported(),
+    reason="剪映 11.7+ 解密需运行时密钥委托，外部进程 decrypt 恒为空"
+           "（aoguai/pyJianYingDraft#1）；encrypt 路径见 test_dll_encrypt_smoke",
+)
 def test_dll_roundtrip():
     cipher = jy_encrypt(_ROUNDTRIP_TEXT)
     assert cipher != _ROUNDTRIP_TEXT
@@ -174,6 +180,11 @@ def test_dll_roundtrip():
 @pytest.mark.skipif(
     not (sys.platform == "win32" and find_videoeditor_dll() is not None),
     reason="需要 Windows + 剪映专业版（videoeditor.dll，可设 JY_INSTALL_DIR）",
+)
+@pytest.mark.skipif(
+    not dll_decrypt_supported(),
+    reason="剪映 11.7+ 解密需运行时密钥委托，外部进程 decrypt 恒为空"
+           "（aoguai/pyJianYingDraft#1）；encrypt 路径见 test_dll_encrypt_smoke",
 )
 def test_dll_cli_roundtrip(tmp_path):
     """子进程 CLI 入口（--enc/--dec）与 Python API 结果一致。"""
@@ -187,3 +198,32 @@ def test_dll_cli_roundtrip(tmp_path):
             capture_output=True, text=True, cwd=str(ROOT), timeout=120)
         assert r.returncode == 0, r.stderr
     assert dec.read_text(encoding="utf-8") == _ROUNDTRIP_TEXT
+
+
+@pytest.mark.skipif(
+    not (sys.platform == "win32" and find_videoeditor_dll() is not None),
+    reason="需要 Windows + 剪映专业版（videoeditor.dll，可设 JY_INSTALL_DIR）",
+)
+def test_dll_encrypt_smoke():
+    """encrypt 在各版本可用（11.7+ 只是 decrypt 失效）：
+    DLL 加载 + 符号绑定 + 非空 base64 密文的最小冒烟。"""
+    cipher = jy_encrypt(_ROUNDTRIP_TEXT)  # 11.7+ 自动跳过回环自检
+    assert cipher and cipher != _ROUNDTRIP_TEXT
+
+
+def test_dll_decrypt_supported_logic(monkeypatch, tmp_path):
+    """版本门控逻辑（平台无关）：11.7+ 判不可用，10.x/11.6 判可用，
+    版本不可识别时保守放行。"""
+    monkeypatch.setattr(sys, "platform", "win32")
+    for ver, expected in (("10.8.0.0", True), ("11.6.0.14552", True),
+                          ("11.7.0.14652", False), ("11.9.3.14954", False)):
+        d = tmp_path / ver
+        d.mkdir()
+        (d / "videoeditor.dll").write_bytes(b"x")
+        monkeypatch.setenv("JY_DLL", str(d / "videoeditor.dll"))
+        assert dll_decrypt_supported() is expected, ver
+    # JY_DLL 直指非版本目录 → 版本不可识别 → 保守返回 True
+    loose = tmp_path / "loose.dll"
+    loose.write_bytes(b"x")
+    monkeypatch.setenv("JY_DLL", str(loose))
+    assert dll_decrypt_supported() is True

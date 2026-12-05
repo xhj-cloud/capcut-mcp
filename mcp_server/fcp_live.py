@@ -71,7 +71,8 @@ def push_fcpxml(
     t0 = time.time()
     proc = subprocess.run(
         ["open", "-b", FCP_BUNDLE_ID, str(path)],
-        capture_output=True, text=True, timeout=30,
+        capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=30,
     )
     if proc.returncode != 0:
         return {

@@ -13,7 +13,7 @@
 > Notable points:
 > - First public read/write of the **encrypted JianYing Pro** draft format on both platforms — no key extraction: the app's own `libvideoeditor.dylib` (macOS, via `dlopen`) / `videoeditor.dll` (Windows, via ctypes) does the AES-GCM work (see [below](#剪映草稿加密macos--windows实测-app-1080-2026-11)).
 > - Dual-NLE output with a **normalized timeline structure** (JianYing ↔ FCP results are interchangeable).
-> - 17 MCP tools, 63 tests (macOS + Linux + Windows CI), zero cloud dependencies (pure-ffmpeg tools — incl. `video_show_frames` — work with LM Studio off).
+> - 17 MCP tools, 65 tests (macOS + Linux + Windows CI), zero cloud dependencies (pure-ffmpeg tools — incl. `video_show_frames` — work with LM Studio off).
 > - Frame analysis runs **concurrently** (configurable) and **resumes from checkpoint** after an interruption.
 >
 > Quick start (macOS): install deps → load a vision model in LM Studio → point your MCP client at `server.py` (config in [启动与接入](#启动与接入)).
@@ -158,6 +158,16 @@ Windows 后端加密后默认做回环自检（`JY_NO_ROUNDTRIP=1` 关闭）。
 因为密钥始终由本机安装的 app 持有，**app 升级换钥时行为自动跟随**，
 只有导出符号变化才需要适配（`jy_decrypt` 能解出可读 JSON 即验证通过）。
 
+> **⚠️ 剪映专业版 11.7.0+ 解密限制（Windows）**：自 11.7 起官方把解密密钥改为
+> **运行时注入**（`VESDKModule::SetCryptorKeyDelegate` / `ICryptoKeyStore`），外部进程
+> 直接调 `videoeditor.dll` 的 `EncryptUtils::decrypt` 会恒返回 `ok=true` 但 **0 字节**
+> （`encrypt` 不受影响）。详见 [aoguai/pyJianYingDraft#1](https://github.com/aoguai/pyJianYingDraft/issues/1)。
+> 本项目对 11.7+ 的处理：`jy_encrypt` 自动跳过回环自检（密文仍由 app 官方加密器产出）、
+> `jy_decrypt` 抛出含修复指引的明确错误；`capcut_read_draft`/`list_drafts` 回退明文
+> `template.tmp` 读取（生成草稿时同步写入），因此 **11.7+ 上"生成草稿"仍可用，
+> 但无法解密/克隆 app 已存的加密草稿**。`dll_decrypt_supported()` 按安装版本号门控，
+> 11.7 以下的 Windows 行为不变。
+
 草稿根目录：macOS `~/Movies/JianyingPro/User Data/Projects/com.lveditor.draft` /
 Windows `%LOCALAPPDATA%\JianyingPro\User Data\Projects\com.lveditor.draft`
 （均可用 `CAPCUT_DRAFTS_ROOT` 覆盖）。
@@ -246,17 +256,20 @@ data/uploads/                  # 视频库（paths.upload_dir，支持子文件�
 ```
 
 - 18 个 Web 端用例（上传导入 / 分析报告 / 剪辑目录随视频移动删除等回归）
-- 18 个 MCP 端到端用例（真实 stdio 子进程 + 官方 MCP client；ffmpeg 现场生成测试视频）
+- 20 个 MCP 端到端用例（真实 stdio 子进程 + 官方 MCP client；ffmpeg 现场生成测试视频）
 - 5 个分析管线用例（并发上限 / checkpoint 续跑 / 提示词变更作废 / 损坏回退 / 乱序完成）
 - 5 个选片用例（单级直选 / 分级两级汇总 / 块失败回退 / 分块不变量 / 自定义提示词）
-- 11 个加解密用例（MSVC std::string 布局 / 后端选择 / CLI 约定 / dylib·dll 往返）
+- 16 个加解密用例（MSVC std::string 布局 / 后端选择 / CLI 约定 / 11.7+ 版本门控 / dylib·dll 往返 + encrypt 冒烟）
+- 1 个配置用例（UTF-8 读取 config.yaml，Windows GBK locale 回归）
 
 CI（GitHub Actions）在 push / PR 时自动跑同一套测试：Linux（Python 3.11 + 3.13）
-+ Windows（Python 3.11）。其中 4 个 NLE 用例（FCP DTD 校验 / 剪映草稿读写 e2e /
-剪映 dll 往返×2）依赖本机安装 Final Cut Pro / 剪映，缺失时自动跳过——
-CI（Linux）58 passed + 5 skipped，CI（Windows，无剪映）60 passed + 3 skipped，
-装了剪映/FCP 的 Mac 本机全量 63 个（61 passed + 2 个 Windows 专属跳过）；
-装好剪映专业版的 Windows 上 61 passed + 2 skipped（dll 往返 + NLE e2e 真跑）。
++ Windows（Python 3.11）。其中 6 个用例依赖本机安装的 NLE app，缺失时自动跳过——
+FCP DTD 校验 ×1 / 剪映草稿读写 e2e ×1 / dylib·dll 加解密往返 ×3 / dll encrypt 冒烟 ×1。
+实测：**CI（Linux）与 CI（Windows，无剪映）均 59 passed + 6 skipped**；
+装了剪映/FCP 的 Mac 本机 62 passed + 3 skipped（3 个 Windows 专属 dll 用例跳过）；
+装好剪映专业版 11.9.3 的 Windows 实测 61 passed + 4 skipped（dll 往返 ×2 因
+[11.7+ 解密限制](#剪映草稿加密macos--windows实测-app-1080-2026-11)跳过、dylib/FCP 跳过，
+encrypt 冒烟 + 草稿 e2e 真跑）。11.7 以下的 Windows 上 dll 往返 ×2 会真跑（63 passed + 2 skipped）。
 
 ## 目录结构
 
@@ -280,7 +293,7 @@ mcp_server/            # MCP 服务器实现
   jianying_template.json # 新格式空草稿骨架（app 10.8 实测结构，无 donor 时回退）
   __main__.py          # python -m mcp_server（需在项目根启动）
 frontend/              # 静态前端（index.html + css + js）
-tests/                 # Web 18 + MCP e2e 20 + 管线 5 + 选片 5 + 加解密 14 + 配置 1 = 63 例
+tests/                 # Web 18 + MCP e2e 20 + 管线 5 + 选片 5 + 加解密 16 + 配置 1 = 65 例
 ```
 
 ## 开发计划（Roadmap）
