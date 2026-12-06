@@ -235,6 +235,31 @@ MCP 工具 + GUI 侧边栏面板，不污染主仓库：
 - 数据源与 MCP 完全同源（`data/uploads` + 剪映草稿目录），项目根可用
   环境变量 `DSH_VA_PROJECT` 覆盖。
 
+### Windows 独立 exe（免装 Python / ffmpeg）
+
+`build-exe.bat` 用 PyInstaller 把整个 MCP 服务打成单个 `dist\video-analyzer.exe`
+（内置 ffmpeg/ffprobe + 全部依赖，实测 ~107 MB）。入口 `frozen_entry.py`：冻结运行时
+自动把数据/配置写到 `%APPDATA%\capcut-mcp\` 并把内置 ffmpeg 加进 PATH（开发态 no-op，
+与 `server.py` 共存）。
+
+打包：需 `.venv` + `pip install pyinstaller` + 本机 ffmpeg（改脚本里 `FFMPEG_BIN`
+变量为你的 ffmpeg 目录），运行 `build-exe.bat` 即可。
+
+目标机接入——把 MCP 客户端配置指向 exe 即可，无需装 Python/配 ffmpeg（客户端按
+stdio 拉起，使用者不碰命令行）：
+
+```json
+{
+  "mcpServers": {
+    "video-analyzer": { "command": "C:\\路径\\video-analyzer.exe", "args": [] }
+  }
+}
+```
+
+- `capcut_*` 剪映工具仍需本机装剪映专业版（exe 调本机 `videoeditor.dll` 加密）；
+  剪映 11.7+ 上仅"生成草稿"可用（见上方[解密限制](#剪映草稿加密macos--windows实测-app-1080-2026-11)）。
+- `fcp_*` 三工具 Mac 独占，Windows 上自动不可用。
+
 ### 数据布局
 
 ```
