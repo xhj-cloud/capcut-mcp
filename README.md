@@ -162,11 +162,12 @@ Windows 后端加密后默认做回环自检（`JY_NO_ROUNDTRIP=1` 关闭）。
 > **运行时注入**（`VESDKModule::SetCryptorKeyDelegate` / `ICryptoKeyStore`），外部进程
 > 直接调 `videoeditor.dll` 的 `EncryptUtils::decrypt` 会恒返回 `ok=true` 但 **0 字节**
 > （`encrypt` 不受影响）。详见 [aoguai/pyJianYingDraft#1](https://github.com/aoguai/pyJianYingDraft/issues/1)。
-> 本项目对 11.7+ 的处理：`jy_encrypt` 自动跳过回环自检（密文仍由 app 官方加密器产出）、
-> `jy_decrypt` 抛出含修复指引的明确错误；`capcut_read_draft`/`list_drafts` 回退明文
-> `template.tmp` 读取（生成草稿时同步写入），因此 **11.7+ 上"生成草稿"仍可用，
-> 但无法解密/克隆 app 已存的加密草稿**。`dll_decrypt_supported()` 按安装版本号门控，
-> 11.7 以下的 Windows 行为不变。
+> 本项目对 11.7+ 的处理：`jy_encrypt` 自动跳过回环自检（密文仍由 app 官方加密器产出，
+> app 运行时用自己的密钥委托即可解开），`jy_decrypt` 抛出含修复指引的明确错误；
+> `capcut_read_draft`/`list_drafts` 回退明文 `template.tmp` 读取。因此 **11.7+ 上生成草稿
+> 完全可用——实测 2026-12：剪映 11.9.3 能正常打开并编辑本工具生成的无 donor 最小草稿**；
+> 受限的只是"读取/克隆 app 已存的加密草稿"（外部 decrypt 恒空）。`dll_decrypt_supported()`
+> 按安装版本号门控，11.7 以下的 Windows 行为不变。
 
 草稿根目录：macOS `~/Movies/JianyingPro/User Data/Projects/com.lveditor.draft` /
 Windows `%LOCALAPPDATA%\JianyingPro\User Data\Projects\com.lveditor.draft`
