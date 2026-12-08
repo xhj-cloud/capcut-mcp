@@ -168,6 +168,33 @@ def test_list_tools(mcp_env):
     assert expected <= names, f"缺少工具: {expected - names}"
 
 
+def test_tool_annotations(mcp_env):
+    """所有工具必须带 MCP 行为注解（OpenAI 目录等要求 readOnly/destructive/
+    idempotent/openWorld 四个 hint）。
+
+    四个 hint 均不得为 None；本项目不变量：绝不破坏性覆盖/删除用户数据
+    （destructiveHint 恒 False——video_analyze 只在报告落盘后删自己的临时
+    checkpoint）；调用/探测 LM Studio 后端的工具声明 openWorld。
+    """
+    async def go(session):
+        tools = await session.list_tools()
+        return {t.name: t.annotations for t in tools.tools}
+
+    anns = _run(_with_session(go, mcp_env))
+    assert anns, "list_tools 没返回工具"
+    for name, a in anns.items():
+        assert a is not None, f"工具 {name} 缺 annotations"
+        for hint in ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"):
+            assert getattr(a, hint) is not None, f"工具 {name} 的 {hint} 未设置"
+        assert a.destructiveHint is False, f"{name} 应为非破坏性"
+    # 语义抽查：只读/写入、是否依赖 AI 后端
+    assert anns["video_list"].readOnlyHint is True
+    assert anns["video_import"].readOnlyHint is False
+    assert anns["video_analyze"].readOnlyHint is False
+    assert anns["video_analyze"].openWorldHint is True
+    assert anns["system_doctor"].readOnlyHint is True
+
+
 def test_video_list_empty(mcp_env):
     """空库（sample_video fixture 未触发前）应返回空列表。"""
 

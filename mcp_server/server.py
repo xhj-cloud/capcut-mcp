@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from pydantic import BaseModel
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.utilities.types import Image
+from mcp.types import ToolAnnotations
 
 from backend.config import config
 from backend.services.ai_analyzer import AIAnalyzer
@@ -70,7 +71,26 @@ def _analyzer(model: str = "") -> AIAnalyzer:
     )
 
 
-@mcp.tool()
+def _ann(read_only: bool, open_world: bool) -> ToolAnnotations:
+    """MCP ToolAnnotations（OpenAI 目录等要求工具显式声明行为语义）。
+
+    destructiveHint 恒为 False：本项目所有工具都非破坏性——只新增文件/草稿、
+    绝不覆盖或删除用户数据（同名自动加后缀或直接报错）。唯一的删除动作是
+    video_analyze 清理自己产生的临时 checkpoint、抽帧类工具清理临时帧文件，
+    均为用完即弃的中间产物，不构成破坏性更新。
+    idempotentHint = read_only：只读工具重复调用无副作用；写入工具（导入/分析/
+    导出/生成工程/生成草稿）重复调用会产生新文件或新草稿，不幂等。
+    openWorldHint：仅调用/探测 LM Studio 后端的工具为 True。
+    """
+    return ToolAnnotations(
+        readOnlyHint=read_only,
+        destructiveHint=False,
+        idempotentHint=read_only,
+        openWorldHint=open_world,
+    )
+
+
+@mcp.tool(annotations=_ann(True, False))
 async def video_list() -> dict:
     """列出视频库（data/uploads，含子文件夹）中的所有视频。
 
@@ -81,7 +101,7 @@ async def video_list() -> dict:
     return {"total": len(videos), "videos": videos, "upload_dir": str(library.resolve_upload_dir())}
 
 
-@mcp.tool()
+@mcp.tool(annotations=_ann(True, False))
 async def video_probe(video: str) -> dict:
     """探测视频元数据（时长/分辨率/帧率/编码/大小）。
 
@@ -91,7 +111,7 @@ async def video_probe(video: str) -> dict:
     return library.probe_video(path)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_ann(False, False))
 async def video_import(source: str, folder: str = "") -> dict:
     """把视频库外的文件复制进视频库（源文件保持不动），返回 video_id。
 
@@ -102,7 +122,7 @@ async def video_import(source: str, folder: str = "") -> dict:
     return {"video_id": dest.stem, "path": str(dest), "size_bytes": dest.stat().st_size}
 
 
-@mcp.tool()
+@mcp.tool(annotations=_ann(False, True))
 async def video_analyze(
     video: str,
     frame_interval: int = 0,
@@ -214,7 +234,9 @@ async def video_analyze(
         summary=summary,
         config={"frame_interval": interval, "model": analyzer.model_name},
     )
-    # 报告落盘成功 → 检查点使命完成
+    # 报告已落盘 → 删除本次分析自己的临时 checkpoint（中间产物，非用户数据）。
+    # 报告写失败时执行不到这行，checkpoint 保留以便下次续跑；工具注解
+    # destructiveHint=False 即涵盖此清理（只删自己产生的临时文件）。
     (path.parent / f"{path.stem}_analysis.ckpt.json").unlink(missing_ok=True)
 
     return {
@@ -234,7 +256,7 @@ async def video_analyze(
     }
 
 
-@mcp.tool()
+@mcp.tool(annotations=_ann(True, True))
 async def video_suggest_highlights(video: str, count: int = 0, custom_prompt: str = "", model: str = "") -> dict:
     """让 AI 基于已有分析结果推荐精彩片段（时间段 + 标题）。
 
@@ -288,7 +310,7 @@ async def video_suggest_highlights(video: str, count: int = 0, custom_prompt: st
     return result
 
 
-@mcp.tool()
+@mcp.tool(annotations=_ann(False, False))
 async def video_cut(video: str, clips: list[ClipRange], fast: bool = False) -> dict:
     """按时间段从视频导出片段（ffmpeg）。
 
@@ -346,7 +368,7 @@ async def video_cut(video: str, clips: list[ClipRange], fast: bool = False) -> d
     }
 
 
-@mcp.tool()
+@mcp.tool(annotations=_ann(True, False))
 async def video_list_clips(video: str) -> dict:
     """列出某视频已导出的全部剪辑片段（文件名、大小、时长）。"""
     path = library.resolve_video(video)
@@ -400,7 +422,7 @@ async def _extract_frame(src: Path, at: float, out: Path, scale_w: int) -> None:
         raise RuntimeError(f"抽帧失败 @ {at:.1f}s: {stderr.decode(errors='replace')[:300]}")
 
 
-@mcp.tool()
+@mcp.tool(annotations=_ann(True, False))
 async def video_clip_preview(video: str, clip: str, at_seconds: float = -1,
                              sheet: bool = False, samples: int = 6) -> list:
     """从已导出的剪辑片段抽帧返回图片，供 agent 目检成片效果。
@@ -471,7 +493,7 @@ async def video_clip_preview(video: str, clip: str, at_seconds: float = -1,
     ]
 
 
-@mcp.tool()
+@mcp.tool(annotations=_ann(True, False))
 async def video_show_frames(video: str, start: float = 0, end: float = 0, count: int = 12, max_side: int = 768) -> list:
     """均匀抽帧返回图片，让 agent 用自己的视觉能力直接"看"视频出概况——不依赖 LM Studio。
 
@@ -538,7 +560,7 @@ async def video_show_frames(video: str, start: float = 0, end: float = 0, count:
     return contents
 
 
-@mcp.tool()
+@mcp.tool(annotations=_ann(True, True))
 async def ai_backend_check() -> dict:
     """诊断 AI 后端（LM Studio）: 连接状态 + 当前模型是否支持视觉识别。
 
@@ -585,7 +607,7 @@ async def _bin_version(name: str) -> tuple[bool, str]:
         return False, f"探测失败: {exc}"
 
 
-@mcp.tool()
+@mcp.tool(annotations=_ann(True, True))
 async def system_doctor() -> dict:
     """系统体检：一次查全 ffmpeg / 视频库 / LM Studio / 剪映 / FCP / 素材目录。
 
@@ -690,7 +712,7 @@ def _parse_resolution(res: str | None) -> tuple[int, int]:
     return 1920, 1080
 
 
-@mcp.tool()
+@mcp.tool(annotations=_ann(True, False))
 async def fcp_list_libraries(roots: list[str] = []) -> dict:
     """扫描磁盘上的 Final Cut Pro 库（.fcpbundle），列出事件与项目。
 
@@ -699,7 +721,7 @@ async def fcp_list_libraries(roots: list[str] = []) -> dict:
     return {"libraries": fcp_live.list_fcp_libraries(roots or None)}
 
 
-@mcp.tool()
+@mcp.tool(annotations=_ann(True, False))
 async def fcp_read_project(xml_path: str) -> dict:
     """解析 FCP 导出的 FCPXML 工程文件 → 归一化时间线。
 
@@ -711,7 +733,7 @@ async def fcp_read_project(xml_path: str) -> dict:
     return parse_fcpxml(xml_path)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_ann(False, False))
 async def fcp_generate_project(
     clips: list[NleClip],
     project_name: str,
@@ -811,14 +833,14 @@ async def fcp_generate_project(
     return result
 
 
-@mcp.tool()
+@mcp.tool(annotations=_ann(True, False))
 async def capcut_list_drafts() -> dict:
     """列出本机剪映的草稿，含时长/轨道/片段数。
     macOS: ~/Movies/JianyingPro；Windows: %LOCALAPPDATA%\\JianyingPro（均需已安装剪映）。"""
     return {"drafts": jianying.list_drafts()}
 
 
-@mcp.tool()
+@mcp.tool(annotations=_ann(True, False))
 async def capcut_read_draft(draft: str) -> dict:
     """读取剪映草稿（名称或路径）→ 归一化时间线。
 
@@ -829,7 +851,7 @@ async def capcut_read_draft(draft: str) -> dict:
     return read_draft(draft)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_ann(False, False))
 async def capcut_generate_draft(
     name: str,
     clips: list[NleClip],
