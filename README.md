@@ -330,7 +330,7 @@ tests/                 # Web 18 + MCP e2e 21 + 管线 5 + 选片 5 + 加解密 1
 - [x] 剪映 Pro 草稿加密读写打通（dlopen app dylib → EncryptUtils）
 - [x] FCP FCPXML 读写 + 推送运行中的 FCP
 - [x] 40 个测试（18 Web + 17 MCP stdio 端到端 + 5 分析管线）+ GitHub Actions CI
-- [x] MIT 许可证 + 路径通用化 + 英文摘要
+- [x] AGPL-3.0 许可证 + 路径通用化 + 英文摘要
 - [x] 逐帧分析并发化（`max_concurrency`）+ checkpoint 断点续跑
 - [x] 修复 `video_suggest_highlights` 的 6000 字截断：10 分钟视频的帧描述也有 ~12 万字，
       旧实现只让 AI 看到头尾 → 分块分级汇总（场景级描述再选片，`scene_list` 返回压缩结果供核对）
@@ -425,4 +425,4 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 ## 许可证
 
-[MIT](LICENSE) — 详见 LICENSE 文件。
+[AGPL-3.0](LICENSE) — 详见 LICENSE 文件。
